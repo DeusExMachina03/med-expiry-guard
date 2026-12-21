@@ -21,7 +21,7 @@ med-expiry-guard:
 Dit project wordt stap voor stap gebouwd.
 
 - [x] GS1 DataMatrix-tekst uitlezen: productcode (GTIN, met controle van het controlecijfer), vervaldatum, batch- en serienummer
-- [ ] Voorraad per locatie opslaan
+- [x] Voorraad per locatie opslaan: dozen en losse ampullen, verplaatsen, afboeken, overzicht en "verloopt binnenkort"
 - [ ] Scannen via de camera in de browser
 - [ ] Meldingen vóór de vervaldatum (mail of Teams)
 - [ ] Vervaldatum van een foto lezen als er geen code op de verpakking staat
@@ -46,6 +46,42 @@ Een paar details die de parser goed afhandelt:
 - de voorvoegsels die sommige scanners toevoegen, zoals `]d2`
 - dag `00` in een vervaldatum, wat volgens GS1 de laatste dag van die maand betekent
 - nationale vergoedingsnummers (AI 710 tot en met 714)
+
+## Zo werkt de voorraad
+
+Elke gescande doos wordt opgeslagen in een klein SQLite-bestand, met de ruimte waar hij ligt (standaard `dokterstas`, `spoedkast` en `koelkast`). Een doos wordt herkend aan productcode plus serienummer, dus dezelfde doos kan niet twee keer worden ingeboekt.
+
+Losse ampullen haal je uit een gescande doos. Ze krijgen automatisch de vervaldatum en het batchnummer van die doos, en de doos telt af. Zo hoeft niemand een datum over te typen en weet je bij een terugroepactie altijd uit welke batch een ampul komt.
+
+```bash
+# eerste keer: naam en aantal per doos opgeven
+med-expiry-guard check-in "(01)08712345000011(17)270200(10)LOT7(21)SN0001" spoedkast \
+    --name "Adrenaline 1 mg/ml" --units-per-pack 10
+
+# 2 ampullen uit die doos naar de dokterstas
+med-expiry-guard take "(01)08712345000011(17)270200(10)LOT7(21)SN0001" 2 dokterstas
+
+med-expiry-guard list             # alles, eerst wat het snelst verloopt
+med-expiry-guard expiring         # wat binnen 42 dagen verloopt (of al verlopen is)
+med-expiry-guard check-out "(01)08712345000011(17)270200(10)LOT7(21)SN0001" --reason used
+```
+
+```
+        69d left  2027-02-28  Adrenaline 1 mg/ml  8/10  batch LOT7  serial SN0001  spoedkast  pack #1
+        69d left  2027-02-28  Adrenaline 1 mg/ml  2 loose  batch LOT7  serial SN0001  dokterstas  loose #1
+```
+
+Verder zijn er `move` (doos verplaatsen), `move-loose` en `check-out-loose` (losse ampullen verplaatsen of afboeken), `history` (alles wat er met een doos gebeurd is), `locations` en `add-location`. Elke handeling wordt in één keer opgeslagen of helemaal niet: als iets wordt geweigerd, verandert er niets. De productcodes hierboven zijn verzonnen.
+
+Vanuit Python werkt hetzelfde met `Inventory`:
+
+```python
+from med_expiry_guard import Inventory
+
+with Inventory("voorraad.db") as inv:
+    for line in inv.expiring(within_days=42):
+        print(line.name, line.location, line.expiry, line.days_until_expiry())
+```
 
 ## Zelf draaien
 
