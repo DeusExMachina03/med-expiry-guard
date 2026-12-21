@@ -22,6 +22,7 @@
   --white: #FFFFFF;
   --muted: #4A5A74;
   --line: rgba(18, 41, 74, 0.12);
+  --hover: rgba(18, 41, 74, 0.025);
   --error: #B42318;
   --error-tint: #FDECEA;
   --warn: #B54708;
@@ -105,11 +106,29 @@ label > input, label > select { margin-top: 6px; font-weight: 400; }
 }
 .camera-idle .muted { color: rgba(244, 246, 250, 0.75); }
 .camera-stop { position: absolute; right: 12px; bottom: 12px; }
-.camera::after {
-  content: ""; position: absolute; inset: 22% 28%; border: 3px solid rgba(255, 255, 255, 0.8);
-  border-radius: 12px; pointer-events: none; opacity: 0; transition: opacity 0.2s;
+/* Viewfinder brackets. Adapted from the 21st.dev "Corner Frame"
+   (https://21st.dev/@kevingirelli/components/corner-frame): four bracket
+   marks drawn with two borders each, sized by custom properties. */
+.corner-frame {
+  --corner-size: 28px;
+  --corner-thickness: 4px;
+  --corner-color: var(--white);
+  --corner-inset: 0px;
 }
-.camera.scanning::after { opacity: 1; }
+.corner-frame .corner {
+  position: absolute; width: var(--corner-size); height: var(--corner-size);
+  border: 0 solid var(--corner-color); pointer-events: none;
+}
+.corner.tl { top: var(--corner-inset); left: var(--corner-inset); border-top-width: var(--corner-thickness); border-left-width: var(--corner-thickness); border-top-left-radius: 10px; }
+.corner.tr { top: var(--corner-inset); right: var(--corner-inset); border-top-width: var(--corner-thickness); border-right-width: var(--corner-thickness); border-top-right-radius: 10px; }
+.corner.bl { bottom: var(--corner-inset); left: var(--corner-inset); border-bottom-width: var(--corner-thickness); border-left-width: var(--corner-thickness); border-bottom-left-radius: 10px; }
+.corner.br { bottom: var(--corner-inset); right: var(--corner-inset); border-bottom-width: var(--corner-thickness); border-right-width: var(--corner-thickness); border-bottom-right-radius: 10px; }
+/* A DataMatrix is square, so the target is a centred square. */
+.viewfinder {
+  position: absolute; top: 50%; left: 50%; width: min(52%, 220px); aspect-ratio: 1;
+  transform: translate(-50%, -50%); pointer-events: none; display: none;
+}
+.camera.scanning .viewfinder { display: block; }
 
 .manual { margin-top: 16px; }
 .samples { margin-top: 12px; }
@@ -144,18 +163,61 @@ label > input, label > select { margin-top: 6px; font-weight: 400; }
 .days.soon { color: var(--warn); }
 .days.fine { color: var(--ok); }
 
-/* stock list */
-.group h2 { font-size: 1rem; text-transform: capitalize; margin: 0 0 8px; }
-.line { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
-.line:first-of-type { border-top: 0; }
-.line .what { flex: 1; min-width: 0; }
-.line .name { font-weight: 700; }
-.line .meta { color: var(--muted); font-size: 0.85rem; }
-.line .side { text-align: right; white-space: nowrap; font-size: 0.9rem; }
-.line .buttons { margin-top: 6px; }
-.line .buttons button { padding: 4px 12px; font-size: 0.85rem; }
+/* stock tables. Structure adapted from the 21st.dev "Inventory Table"
+   (https://21st.dev/@arihantcodes_1f7b8c4d/components/inventory-table). */
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.table-card { padding: 0; overflow: hidden; }
+.table-head { display: flex; align-items: baseline; gap: 12px; padding: 14px 16px 10px; }
+.table-head h2 { margin: 0; font-size: 1rem; flex: 1; }
+.table-head h2::first-letter { text-transform: uppercase; }
+.table-card .empty { padding: 0 16px 16px; }
+.count { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.table-scroll { overflow-x: auto; }
+table.stock { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.stock th {
+  text-align: left; font-weight: 600; color: var(--muted); font-size: 0.8rem;
+  padding: 8px 16px; background: var(--paper); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.stock td { padding: 10px 16px; vertical-align: middle; border-bottom: 1px solid var(--line); }
+.stock tr:last-child td { border-bottom: 0; }
+.stock .num { text-align: right; white-space: nowrap; }
+.stock tr.item:hover td, .stock tr.item.open td { background: var(--hover); }
+.stock tr.detail td { padding-top: 0; background: var(--hover); }
+.stock tr.detail .buttons { margin-top: 0; }
+.stock tr.detail .buttons button { padding: 4px 12px; font-size: 0.85rem; }
+.product { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.icon-tile {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+  border-radius: 10px; background: var(--paper); color: var(--muted);
+}
+.icon-tile svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.product-text { display: flex; flex-direction: column; min-width: 0; }
+.row-toggle {
+  padding: 0; border: 0; border-radius: 6px; background: none; color: var(--navy);
+  font-weight: 700; text-align: left; justify-content: flex-start;
+}
+.row-toggle:hover .name { text-decoration: underline; text-underline-offset: 2px; }
+.sub { display: block; color: var(--muted); font-size: 0.8rem; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.tabular { font-variant-numeric: tabular-nums; }
+.amount { display: inline-flex; align-items: center; gap: 8px; }
+.meter { display: block; width: 48px; height: 6px; border-radius: 999px; background: var(--paper); overflow: hidden; }
+.meter > span { display: block; height: 100%; border-radius: 999px; background: var(--electric); }
+.status { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.status .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.status.expired { color: var(--error); }
+.status.soon { color: var(--warn); }
+.status.fine { color: var(--ok); }
 .expiring { border-color: rgba(181, 71, 8, 0.35); }
 .empty { color: var(--muted); font-size: 0.9rem; margin: 0; }
+@media (max-width: 480px) {
+  .stock th, .stock td { padding-inline: 10px; }
+  .meter { display: none; }
+  .icon-tile { display: none; }
+}
 
 /* footer */
 .bottom { padding-top: 24px; padding-bottom: 40px; }

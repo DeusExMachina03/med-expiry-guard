@@ -342,42 +342,140 @@ async function refreshOverview() {
   locations = overview.locations;
   $("load-sample").hidden = !overview.empty;
   $("stock").replaceChildren(
-    el("div", { class: "card expiring" },
-      el("h2", {}, "Verloopt binnen 42 dagen"),
-      overview.expiring.length
-        ? overview.expiring.map((line) => stockLine(line, true))
-        : el("p", { class: "empty" }, overview.empty ? "Nog geen voorraad. Scan een doos of laad de voorbeeldvoorraad." : "Niets. Mooi zo."),
-    ),
+    stockTable({
+      title: "Verloopt binnen 42 dagen",
+      lines: overview.expiring,
+      showLocation: true,
+      warn: true,
+      empty: overview.empty ? "Nog geen voorraad. Scan een doos of laad de voorbeeldvoorraad." : "Niets. Mooi zo.",
+    }),
     ...overview.by_location.map((group) =>
-      el("div", { class: "card group" },
-        el("h2", {}, group.name),
-        group.lines.length ? group.lines.map((line) => stockLine(line, false)) : el("p", { class: "empty" }, "Leeg."),
-      ),
+      stockTable({ title: group.name, lines: group.lines, showLocation: false, empty: "Leeg." }),
     ),
   );
   return overview;
 }
 
-function stockLine(line, showLocation) {
+// Stock table. Structure adapted from the 21st.dev "Inventory Table"
+// (https://21st.dev/@arihantcodes_1f7b8c4d/components/inventory-table):
+// a product cell with an icon tile and a mono sub-line, a fill meter with a
+// number, and a status dot with a label. Colours come from this page.
+
+function expiryState(days) {
+  if (days <= 0) return "expired";
+  return days <= 42 ? "soon" : "fine";
+}
+
+function countSummary(lines) {
+  const packs = lines.filter((line) => line.kind === "pack").length;
+  const loose = lines.filter((line) => line.kind === "loose").reduce((sum, line) => sum + line.units, 0);
+  const parts = [];
+  if (packs) parts.push(`${packs} ${packs === 1 ? "doos" : "dozen"}`);
+  if (loose) parts.push(`${loose} los`);
+  return parts.join(" · ");
+}
+
+function stockTable({ title, lines, showLocation, warn = false, empty }) {
+  const head = el("div", { class: "table-head" },
+    el("h2", {}, title),
+    lines.length ? el("span", { class: "count" }, countSummary(lines)) : null,
+  );
+  if (!lines.length) return el("section", { class: `card table-card${warn ? " expiring" : ""}` }, head, el("p", { class: "empty" }, empty));
+  const body = el("tbody");
+  for (const line of lines) body.append(...stockRows(line, showLocation));
+  return el("section", { class: `card table-card${warn ? " expiring" : ""}` },
+    head,
+    el("div", { class: "table-scroll" },
+      el("table", { class: "stock" },
+        el("caption", { class: "visually-hidden" }, `${title}: product, aantal en houdbaarheid`),
+        el("thead", {}, el("tr", {},
+          el("th", { scope: "col" }, "Product"),
+          el("th", { scope: "col", class: "num" }, "Aantal"),
+          el("th", { scope: "col", class: "num" }, "Houdbaar"),
+        )),
+        body,
+      ),
+    ),
+  );
+}
+
+const ICONS = {
+  // a closed box, for a whole pack
+  pack: "M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9",
+  // an ampoule, for loose units
+  loose: "M10 3h4M10.5 3v3.5L8 10v9a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-9l-2.5-3.5V3M8 14h8",
+};
+
+function icon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", ICONS[kind]);
+  svg.append(path);
+  return el("span", { class: "icon-tile" }, svg);
+}
+
+function meter(line) {
+  const capacity = Math.max(1, line.units_per_pack);
+  const percent = Math.min(100, Math.round((line.units / capacity) * 100));
+  const fill = el("span");
+  fill.style.width = `${percent}%`; // CSSOM, so the strict CSP (no inline style attributes) allows it
+  const bar = el("span", { class: "meter", "aria-hidden": "true" }, fill);
+  const text = line.kind === "pack" ? `${line.units}/${line.units_per_pack}` : `${line.units} los`;
+  return el("span", { class: "amount" }, bar, el("span", { class: "tabular" }, text));
+}
+
+function statusCell(line) {
+  const state = expiryState(line.days);
+  // Short labels so the column fits on a phone; the date underneath gives the detail.
+  let label;
+  if (line.days < 0) label = "verlopen";
+  else if (line.days === 0) label = "verloopt vandaag";
+  else label = `nog ${line.days} ${line.days === 1 ? "dag" : "dagen"}`;
+  return [
+    el("span", { class: `status ${state}` }, el("span", { class: "dot", "aria-hidden": "true" }), label),
+    el("span", { class: "sub tabular" }, line.days < 0 ? `sinds ${formatDate(line.expiry)}` : formatDate(line.expiry)),
+  ];
+}
+
+function stockRows(line, showLocation) {
   const errors = el("div");
   const area = el("div");
-  const buttons = el("div", { class: "buttons" });
+  const actions = el("div", { class: "buttons" });
   if (line.kind === "pack") {
-    buttons.append(el("button", { class: "ghost", onclick: () => { selectTab("scan"); showCode(codeFor(line)); } }, "Details"));
+    actions.append(el("button", { class: "ghost", onclick: () => { selectTab("scan"); showCode(codeFor(line)); } }, "Details"));
   } else {
-    buttons.append(
+    actions.append(
       el("button", { class: "ghost", onclick: () => area.replaceChildren(looseMoveForm(line, errors)) }, "Verplaatsen"),
       el("button", { class: "danger", onclick: () => area.replaceChildren(looseCheckOutForm(line, errors)) }, "Afboeken"),
     );
   }
-  return el("div", { class: "line" },
-    el("div", { class: "what" },
-      el("div", { class: "name" }, line.name),
-      el("div", { class: "meta" }, `${unitsLabel(line)} · batch ${line.batch || "–"}${showLocation ? ` · ${line.location}` : ""}`),
-      buttons, area, errors,
-    ),
-    el("div", { class: "side" }, formatDate(line.expiry), el("br"), daysLabel(line.days)),
+  const detail = el("tr", { class: "detail", hidden: true },
+    el("td", { colspan: "3" }, actions, area, errors),
   );
+  const toggle = el("button", { class: "row-toggle", "aria-expanded": "false" },
+    el("span", { class: "name" }, line.name),
+  );
+  toggle.addEventListener("click", () => {
+    const open = detail.hidden;
+    detail.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    row.classList.toggle("open", open);
+  });
+  const meta = [line.batch ? `batch ${line.batch}` : null, showLocation ? line.location : null].filter(Boolean).join(" · ");
+  const row = el("tr", { class: "item" },
+    el("td", {},
+      el("span", { class: "product" },
+        icon(line.kind),
+        el("span", { class: "product-text" }, toggle, el("span", { class: "sub mono" }, meta || "–")),
+      ),
+    ),
+    el("td", { class: "num" }, meter(line)),
+    el("td", { class: "num" }, statusCell(line)),
+  );
+  return [row, detail];
 }
 
 function looseMoveForm(line, errors) {

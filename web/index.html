@@ -38,6 +38,10 @@
     <section id="panel-scan" role="tabpanel" aria-labelledby="tab-scan" hidden>
       <div class="camera">
         <video id="video" playsinline muted></video>
+        <div class="viewfinder corner-frame" aria-hidden="true">
+          <span class="corner tl"></span><span class="corner tr"></span>
+          <span class="corner bl"></span><span class="corner br"></span>
+        </div>
         <div id="camera-idle" class="camera-idle">
           <button id="camera-start" class="primary">Camera starten</button>
           <p class="muted">Richt de camera op de vierkante code op de doos.</p>
