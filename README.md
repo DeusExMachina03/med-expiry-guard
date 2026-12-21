@@ -83,6 +83,21 @@ with Inventory("voorraad.db") as inv:
         print(line.name, line.location, line.expiry, line.days_until_expiry())
 ```
 
+## Scannen in de browser
+
+Demo: **[voorraad.curavix.nl](https://voorraad.curavix.nl)** (ook bereikbaar via [curavix-voorraad.netlify.app](https://curavix-voorraad.netlify.app)).
+
+Open de pagina op je telefoon, scan de code op een doos met de camera en boek hem in, haal ampullen eruit, verplaats of boek af. Het tabblad Voorraad toont per ruimte wat er ligt en bovenaan wat binnen 42 dagen verloopt. Geen doos bij de hand? Klik een van de verzonnen voorbeeldcodes aan of laad de voorbeeldvoorraad.
+
+Hoe het werkt:
+
+- De pagina draait **dezelfde Python-code** als de terminal, in de browser, met [Pyodide](https://pyodide.org). De regels bestaan dus maar één keer en zijn al getest.
+- De code op de doos wordt gelezen met [zxing-wasm](https://github.com/Sec-ant/zxing-wasm), ook op iPhone en Windows.
+- De voorraad staat **alleen op je eigen apparaat**, in de opslag van de browser. Er gaat niets naar een server. Met Exporteren download je het databasebestand; dat opent ook met het terminalcommando (`med-expiry-guard --db voorraad-....db list`).
+- Tip voor iPhone: zet de pagina op je beginscherm, anders wist Safari de gegevens na 7 dagen zonder bezoek.
+
+Lokaal testen: `python tools/serve.py` en open http://127.0.0.1:8137. Netlify publiceert automatisch bij elke push naar `main`.
+
 ## Zelf draaien
 
 ```bash
