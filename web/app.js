@@ -422,7 +422,6 @@ function renderAttention(lines) {
   const urgent = lines.filter((line) => line.days <= 42);
   const head = el("div", { class: "section-head" },
     el("h2", { id: "attention-title" }, "Aandacht nodig"),
-    el("p", { class: "mu sub" }, "Verlopen of verloopt binnen 42 dagen"),
   );
   if (!urgent.length) {
     $("attention").replaceChildren(head, el("p", { class: "att-empty" }, svgIcon("fine"), "Niets dat binnen 42 dagen verloopt."));
@@ -624,9 +623,6 @@ function setMode(mode, { keepResult = false } = {}) {
   try { localStorage.setItem("scan-mode", mode); } catch { /* not remembered, that is fine */ }
   $("mode-manage").setAttribute("aria-pressed", String(mode === "manage"));
   $("mode-use").setAttribute("aria-pressed", String(mode === "use"));
-  $("mode-hint").textContent = mode === "use"
-    ? "Scan de doos vlak voordat je het middel gebruikt. We controleren de houdbaarheid en boeken het af."
-    : "Scan een doos om hem in te boeken, stuks eruit te halen, te verplaatsen of af te boeken.";
   if (!keepResult && view.code) showCode(view.code);
 }
 
