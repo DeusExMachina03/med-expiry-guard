@@ -22,7 +22,7 @@ Dit project wordt stap voor stap gebouwd.
 
 - [x] GS1 DataMatrix-tekst uitlezen: productcode (GTIN, met controle van het controlecijfer), vervaldatum, batch- en serienummer
 - [x] Voorraad per locatie opslaan: dozen en losse ampullen, verplaatsen, afboeken, overzicht en "verloopt binnenkort"
-- [ ] Scannen via de camera in de browser
+- [x] Scannen via de camera in de browser: Python draait in de browser, de voorraad blijft op het apparaat ([voorraad.curavix.nl](https://voorraad.curavix.nl))
 - [ ] Meldingen vóór de vervaldatum (mail of Teams)
 - [ ] Vervaldatum van een foto lezen als er geen code op de verpakking staat
 
