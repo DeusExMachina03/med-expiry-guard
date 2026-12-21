@@ -128,3 +128,19 @@ def test_error_goes_to_stderr_with_exit_code_1(run, args):
     assert exit_code == 1
     assert err.startswith("error: ")
     assert "Traceback" not in err
+
+
+def test_use_command(run):
+    checked_in(run)
+    exit_code, out, err = run("use", code("S1"), "--count", "2")
+    assert exit_code == 0, err
+    assert "Used 2 unit(s)" in out
+    _, out, _ = run("list")
+    assert "8/10" in out
+
+
+def test_use_expired_fails(run):
+    checked_in(run, serial="OLD", exp="200101")
+    exit_code, out, err = run("use", code("OLD", "200101"))
+    assert exit_code == 1
+    assert "expired" in err

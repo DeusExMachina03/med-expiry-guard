@@ -45,6 +45,8 @@ _MESSAGES_NL = {
     "not_checked_in": "Deze doos is nog niet ingeboekt.",
     "not_in_stock": "Deze doos is niet meer op voorraad ({status}).",
     "unknown_loose": "Deze losse stuks bestaan niet (meer).",
+    "expired": "Niet gebruiken: deze doos is verlopen sinds {expiry}.",
+    "wrong_pack": "Deze losse stuks horen niet bij deze doos.",
     "bad_reason": "Kies gebruikt of weggegooid.",
     "negative_days": "Het aantal dagen kan niet negatief zijn.",
     "sample_not_empty": "De voorbeeldvoorraad kan alleen in een lege voorraad.",
@@ -77,6 +79,8 @@ class WebApp:
             details = dict(exc.details)
             if "status" in details:
                 details["status"] = _STATUS_NL.get(details["status"], details["status"])
+            if "expiry" in details:  # 2026-12-31 -> 31-12-2026
+                details["expiry"] = date.fromisoformat(details["expiry"]).strftime("%d-%m-%Y")
             return json.dumps({"ok": False, "error": message.format(**details)})
         except GS1ParseError:
             return json.dumps({"ok": False, "error": "Deze code kunnen we niet lezen als medicijncode."})
@@ -99,6 +103,7 @@ class WebApp:
             "status": (self.inventory.pack_status(code) if scan.serial else None) or "new",
             "product": {"name": product.name, "units_per_pack": product.units_per_pack} if product else None,
             "line": self._line(line) if line else None,
+            "places": self._places(code) if scan.serial else [],
         }
 
     def _do_check_in(self, code, location, name=None, units_per_pack=None) -> dict:
@@ -112,6 +117,16 @@ class WebApp:
 
     def _do_move_loose(self, id, count, location) -> dict:
         return self._line(self.inventory.move_loose(id, count, location))
+
+    def _do_use(self, code, count, loose_id=None) -> list[dict]:
+        self.inventory.use(code, count, loose_id=loose_id, today=self._today)
+        return self._places(code)
+
+    def _places(self, code) -> list[dict]:
+        try:
+            return [self._line(line) for line in self.inventory.places(code)]
+        except InventoryError:  # never checked in: nothing to show
+            return []
 
     def _do_check_out(self, code, reason) -> None:
         self.inventory.check_out(code, reason)

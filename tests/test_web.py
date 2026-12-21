@@ -193,3 +193,32 @@ def test_is_valid_database(tmp_path):
     assert is_valid_database(str(other)) is False
 
     assert is_valid_database(str(tmp_path / "missing.db")) is False
+
+
+# --- scan before use ----------------------------------------------------------
+
+
+def test_lookup_returns_places(app):
+    check_in(app)
+    ok(app, "take", code=code("S1"), count=2, location="dokterstas")
+    places = ok(app, "lookup", code=code("S1"))["places"]
+    assert [(p["kind"], p["location"], p["units"]) for p in places] == [
+        ("pack", "spoedkast", 8), ("loose", "dokterstas", 2),
+    ]
+    assert ok(app, "lookup", code=code("NEW"))["places"] == []
+
+
+def test_use_action(app):
+    check_in(app)
+    loose = ok(app, "take", code=code("S1"), count=2, location="dokterstas")
+    places = ok(app, "use", code=code("S1"), count=1, loose_id=loose["id"], today=TODAY.isoformat())
+    assert [p["units"] for p in places] == [8, 1]
+    places = ok(app, "use", code=code("S1"), count=8, today=TODAY.isoformat())
+    assert [(p["kind"], p["units"]) for p in places] == [("loose", 1)]
+
+
+def test_use_expired_dutch_message(app):
+    old = code("OLD", exp="261231")
+    ok(app, "check_in", code=old, location="spoedkast", name="Adrenaline 1 mg/ml", units_per_pack=10)
+    response = call(app, "use", code=old, count=1, today=TODAY.isoformat())
+    assert response == {"ok": False, "error": "Niet gebruiken: deze doos is verlopen sinds 31-12-2026."}

@@ -375,6 +375,70 @@ class Inventory:
             self._db.execute("UPDATE loose_units SET units = units - ? WHERE id = ?", (count, loose_id))
             self._log(now, "check_out_loose", loose["pack_id"], loose["location"], count, reason)
 
+    # --- using a pack right before giving it --------------------------------------
+
+    def places(self, code: str) -> list[StockLine]:
+        """Where units of this scanned pack are: in the pack itself and/or loose.
+
+        Works for a pack that is empty or booked out too, because its loose
+        units can still be lying in a bag or cupboard.
+        """
+        pack = self._pack(code)
+        rows = self._db.execute(
+            f"SELECT * FROM ({_STOCK_SQL}) WHERE gtin = ? AND serial = ?"
+            " ORDER BY kind DESC, location, id",
+            (pack["gtin"], pack["serial"]),
+        )
+        return [_to_line(row) for row in rows]
+
+    def use(
+        self,
+        code: str,
+        count: int,
+        *,
+        loose_id: int | None = None,
+        today: date | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        """Book units out as used, right before they are given.
+
+        Takes them from the pack itself, or from its loose units with
+        `loose_id`. Refuses an expired pack: on the expiry date itself it can
+        still be used, from the next day on it cannot.
+        """
+        count = _positive(count)
+        with self._db:
+            pack = self._pack(code)
+            if date.fromisoformat(pack["expiry"]) < (today or date.today()):
+                raise InventoryError(
+                    f"This pack expired on {pack['expiry']}", "expired", expiry=pack["expiry"]
+                )
+            if loose_id is None:
+                pack = self._pack_in_stock(code)
+                if count > pack["units_left"]:
+                    raise InventoryError(
+                        f"Only {pack['units_left']} units left in this pack",
+                        "not_enough_units",
+                        left=pack["units_left"],
+                    )
+                left = pack["units_left"] - count
+                self._db.execute(
+                    "UPDATE packs SET units_left = ?, status = ? WHERE id = ?",
+                    (left, "in_stock" if left else "empty", pack["id"]),
+                )
+                location = pack["location"]
+            else:
+                loose = self._loose(loose_id)
+                if loose["pack_id"] != pack["id"]:
+                    raise InventoryError("These loose units belong to another pack", "wrong_pack")
+                if count > loose["units"]:
+                    raise InventoryError(
+                        f"Only {loose['units']} loose units here", "not_enough_units", left=loose["units"]
+                    )
+                self._db.execute("UPDATE loose_units SET units = units - ? WHERE id = ?", (count, loose_id))
+                location = loose["location"]
+            self._log(now, "use", pack["id"], location, count, "used")
+
     # --- overviews -------------------------------------------------------------
 
     def stock(self, location: str | None = None) -> list[StockLine]:
@@ -444,6 +508,18 @@ class Inventory:
                 f"Unknown location {name!r} (known: {known})", "unknown_location", location=name
             )
         return row["id"]
+
+    def _pack(self, code: str) -> sqlite3.Row:
+        """The scanned pack, whatever its status."""
+        scan = parse(code)
+        pack = self._db.execute(
+            "SELECT p.*, l.name AS location FROM packs p JOIN locations l ON l.id = p.location_id"
+            " WHERE p.gtin = ? AND p.serial = ?",
+            (scan.gtin, scan.serial),
+        ).fetchone()
+        if pack is None:
+            raise InventoryError("This pack was never checked in", "not_checked_in")
+        return pack
 
     def _pack_in_stock(self, code: str) -> sqlite3.Row:
         scan = parse(code)

@@ -23,6 +23,7 @@ Dit project wordt stap voor stap gebouwd.
 - [x] GS1 DataMatrix-tekst uitlezen: productcode (GTIN, met controle van het controlecijfer), vervaldatum, batch- en serienummer
 - [x] Voorraad per locatie opslaan: dozen en losse ampullen, verplaatsen, afboeken, overzicht en "verloopt binnenkort"
 - [x] Scannen via de camera in de browser: Python draait in de browser, de voorraad blijft op het apparaat ([voorraad.curavix.nl](https://voorraad.curavix.nl))
+- [x] Scannen vóór gebruik: de arts scant de doos, kiest waar het stuk vandaan komt en boekt het in één tik af; een verlopen doos wordt geweigerd
 - [ ] Meldingen vóór de vervaldatum (mail of Teams)
 - [ ] Vervaldatum van een foto lezen als er geen code op de verpakking staat
 
@@ -88,6 +89,8 @@ with Inventory("voorraad.db") as inv:
 Demo: **[voorraad.curavix.nl](https://voorraad.curavix.nl)** (ook bereikbaar via [curavix-voorraad.netlify.app](https://curavix-voorraad.netlify.app)).
 
 Open de pagina op je telefoon, scan de code op een doos met de camera en boek hem in, haal ampullen eruit, verplaats of boek af. Het tabblad Voorraad toont per ruimte wat er ligt en bovenaan wat binnen 42 dagen verloopt. Geen doos bij de hand? Klik een van de verzonnen voorbeeldcodes aan of laad de voorbeeldvoorraad.
+
+**Scannen vóór gebruik.** Zet bovenaan het tabblad Scannen de knop op *Gebruiken* en scan de doos vlak voordat je het middel geeft. De pagina laat in kleur zien of het nog goed is (groen, oranje als het binnen 42 dagen verloopt, rood als het verlopen is) en waar stuks van die doos liggen: in de doos zelf of los in bijvoorbeeld de dokterstas. Kies de plek, het aantal en tik op *Gebruikt*; de voorraad telt meteen af en de geschiedenis bewaart wanneer en waar. Een verlopen doos kan niet als gebruikt worden afgeboekt, alleen weggegooid. Die regel zit in de Python-code zelf, dus hij geldt ook in de terminal (`med-expiry-guard use CODE`).
 
 Hoe het werkt:
 

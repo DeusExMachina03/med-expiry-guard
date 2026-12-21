@@ -71,6 +71,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("location")
     p.set_defaults(handler=_move_loose)
 
+    p = sub.add_parser("use", help="book units out as used, right before giving them")
+    p.add_argument("code")
+    p.add_argument("--count", type=int, default=1, help="how many units (default 1)")
+    p.add_argument("--loose-id", type=int, help="take them from these loose units instead of the pack")
+    p.set_defaults(handler=_use)
+
     p = sub.add_parser("check-out", help="remove a whole pack (used or discarded)")
     p.add_argument("code")
     p.add_argument("--reason", choices=REASONS, required=True)
@@ -128,6 +134,11 @@ def _take(inv: Inventory, args) -> None:
 
 def _move_loose(inv: Inventory, args) -> None:
     print("Moved:", _format(inv.move_loose(args.id, args.count, args.location)))
+
+
+def _use(inv: Inventory, args) -> None:
+    inv.use(args.code, args.count, loose_id=args.loose_id)
+    print(f"Used {args.count} unit(s)")
 
 
 def _check_out(inv: Inventory, args) -> None:

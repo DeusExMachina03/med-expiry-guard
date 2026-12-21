@@ -366,3 +366,104 @@ def test_data_survives_reopening(tmp_path):
         first.check_in(code("S1"), "koelkast")
     with Inventory(path) as second:
         assert [line.serial for line in second.stock()] == ["S1"]
+
+
+# --- using a pack right before giving it (scan before use) --------------------
+
+
+def test_places_lists_pack_and_loose(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    inv.take_units(code("S1"), 2, "dokterstas")
+    places = inv.places(code("S1"))
+    assert [(p.kind, p.location, p.units) for p in places] == [
+        ("pack", "spoedkast", 8),
+        ("loose", "dokterstas", 2),
+    ]
+
+
+def test_places_of_empty_pack_still_lists_loose(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    inv.take_units(code("S1"), 10, "dokterstas")
+    assert inv.pack_status(code("S1")) == "empty"
+    assert [(p.kind, p.units) for p in inv.places(code("S1"))] == [("loose", 10)]
+
+
+def test_places_unknown_pack_refused(inv):
+    with pytest.raises(InventoryError) as exc:
+        inv.places(code("NOPE"))
+    assert exc.value.code == "not_checked_in"
+
+
+def test_use_from_pack(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    inv.use(code("S1"), 1, today=date(2027, 1, 1))
+    assert inv.pack_line(code("S1")).units == 9
+
+
+def test_use_last_unit_empties_pack(inv):
+    inv.set_product(DICLOFENAC, "Diclofenac", 1)
+    inv.check_in(code("S1", gtin=DICLOFENAC), "spoedkast")
+    inv.use(code("S1", gtin=DICLOFENAC), 1, today=date(2027, 1, 1))
+    assert inv.pack_status(code("S1", gtin=DICLOFENAC)) == "empty"
+    assert inv.stock() == []
+
+
+def test_use_from_loose(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    loose = inv.take_units(code("S1"), 2, "dokterstas")
+    inv.use(code("S1"), 1, loose_id=loose.id, today=date(2027, 1, 1))
+    assert [(p.kind, p.units) for p in inv.places(code("S1"))] == [("pack", 8), ("loose", 1)]
+
+
+def test_use_loose_of_other_pack_refused(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    inv.check_in(code("S2"), "spoedkast")
+    other = inv.take_units(code("S2"), 2, "dokterstas")
+    with pytest.raises(InventoryError) as exc:
+        inv.use(code("S1"), 1, loose_id=other.id, today=date(2027, 1, 1))
+    assert exc.value.code == "wrong_pack"
+    assert inv.places(code("S2"))[1].units == 2
+
+
+def test_use_expired_refused_and_nothing_changes(inv):
+    inv.check_in(code("S1", exp="261231"), "spoedkast")
+    loose = inv.take_units(code("S1", exp="261231"), 2, "dokterstas")
+    for loose_id in (None, loose.id):
+        with pytest.raises(InventoryError) as exc:
+            inv.use(code("S1", exp="261231"), 1, loose_id=loose_id, today=date(2027, 1, 1))
+        assert exc.value.code == "expired"
+        assert exc.value.details == {"expiry": "2026-12-31"}
+    assert [p.units for p in inv.places(code("S1", exp="261231"))] == [8, 2]
+
+
+def test_use_on_expiry_day_allowed(inv):
+    inv.check_in(code("S1", exp="261231"), "spoedkast")
+    inv.use(code("S1", exp="261231"), 1, today=date(2026, 12, 31))
+    assert inv.pack_line(code("S1", exp="261231")).units == 9
+
+
+def test_use_more_than_place_has_refused(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    loose = inv.take_units(code("S1"), 2, "dokterstas")
+    with pytest.raises(InventoryError) as exc:
+        inv.use(code("S1"), 3, loose_id=loose.id, today=date(2027, 1, 1))
+    assert exc.value.code == "not_enough_units"
+    assert exc.value.details == {"left": 2}
+
+
+def test_use_from_pack_that_is_no_longer_in_stock_refused(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    inv.take_units(code("S1"), 10, "dokterstas")
+    with pytest.raises(InventoryError) as exc:
+        inv.use(code("S1"), 1, today=date(2027, 1, 1))
+    assert exc.value.code == "not_in_stock"
+
+
+def test_use_is_logged(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    loose = inv.take_units(code("S1"), 2, "dokterstas")
+    inv.use(code("S1"), 2, loose_id=loose.id, today=date(2027, 1, 1), now=datetime(2027, 1, 1, 9, 30))
+    last = inv.history(code("S1"))[-1]
+    assert (last.at, last.action, last.location, last.units, last.reason) == (
+        datetime(2027, 1, 1, 9, 30), "use", "dokterstas", 2, "used"
+    )

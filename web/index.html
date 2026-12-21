@@ -36,6 +36,11 @@
     </div>
 
     <section id="panel-scan" role="tabpanel" aria-labelledby="tab-scan" hidden>
+      <div class="mode" role="group" aria-label="Wat wil je doen?">
+        <button type="button" id="mode-manage" aria-pressed="true">Inboeken en beheren</button>
+        <button type="button" id="mode-use" aria-pressed="false">Gebruiken</button>
+      </div>
+      <p id="mode-hint" class="muted mode-hint"></p>
       <div class="camera">
         <video id="video" playsinline muted></video>
         <div class="viewfinder corner-frame" aria-hidden="true">

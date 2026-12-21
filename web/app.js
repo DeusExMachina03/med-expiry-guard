@@ -14,7 +14,7 @@ const DB_PATH = `${PY_DIR}/voorraad.db`;
 const IMPORT_PATH = `${PY_DIR}/import.db`;
 const PY_FILES = ["__init__.py", "gs1.py", "inventory.py", "web.py"];
 const CHANGES = new Set([
-  "check_in", "move", "take", "move_loose", "check_out", "check_out_loose", "add_location", "load_sample",
+  "check_in", "move", "take", "move_loose", "check_out", "check_out_loose", "add_location", "load_sample", "use",
 ]);
 
 const $ = (id) => document.getElementById(id);
@@ -190,7 +190,7 @@ async function showCode(code) {
     return;
   }
   await refreshOverview(); // keeps the list of rooms current
-  result.replaceChildren(card(code.trim(), info));
+  result.replaceChildren(scanMode === "use" ? useCard(code.trim(), info) : card(code.trim(), info));
   result.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
@@ -215,6 +215,118 @@ function card(code, info) {
   }
   body.append(errors);
   return body;
+}
+
+// ---------------------------------------------------------------------------
+// Scan tab, "Gebruiken" mode: check a box right before use and book it out
+// ---------------------------------------------------------------------------
+
+let scanMode = readMode();
+
+function readMode() {
+  try {
+    return localStorage.getItem("scan-mode") === "use" ? "use" : "manage";
+  } catch {
+    return "manage"; // storage blocked: start in the normal mode
+  }
+}
+
+function setMode(mode) {
+  scanMode = mode;
+  try { localStorage.setItem("scan-mode", mode); } catch { /* not remembered, that is fine */ }
+  $("mode-manage").setAttribute("aria-pressed", String(mode === "manage"));
+  $("mode-use").setAttribute("aria-pressed", String(mode === "use"));
+  $("mode-hint").textContent = mode === "use"
+    ? "Scan de doos vlak voordat je het middel gebruikt. We controleren de houdbaarheid en boeken het af."
+    : "Scan een doos om hem in te boeken, stuks eruit te halen, te verplaatsen of af te boeken.";
+  $("result").replaceChildren();
+}
+
+function pluralUnits(count) {
+  return `${count} ${count === 1 ? "stuk" : "stuks"}`;
+}
+
+function placeLabel(place) {
+  return place.kind === "pack"
+    ? `In de doos · ${place.location} · ${pluralUnits(place.units)}`
+    : `Los · ${place.location} · ${pluralUnits(place.units)}`;
+}
+
+function useBanner(info) {
+  const { scan, status, places } = info;
+  if (status === "new") return ["none", "Deze doos is nog niet ingeboekt."];
+  if (!places.length) return ["none", "Van deze doos is niets meer op voorraad."];
+  const days = daysUntil(scan.expiry);
+  if (days < 0) return ["expired", `Niet gebruiken: verlopen sinds ${formatDate(scan.expiry)}`];
+  if (days === 0) return ["soon", "Verloopt vandaag: alleen vandaag nog te gebruiken"];
+  if (days <= 42) return ["soon", `Goed te gebruiken · verloopt over ${days} ${days === 1 ? "dag" : "dagen"}`];
+  return ["ok", `Goed te gebruiken · nog ${days} dagen houdbaar`];
+}
+
+function useCard(code, info) {
+  const { scan, status, product, places } = info;
+  const errors = el("div");
+  const [state, text] = useBanner(info);
+  const body = el("div", { class: "card use-card" },
+    el("p", { class: `banner ${state}`, role: "status" }, text),
+    el("h2", {}, product ? product.name : "Onbekend product"),
+    el("p", { class: "muted" }, `Batch ${scan.batch || "–"} · houdbaar tot ${scan.expiry ? formatDate(scan.expiry) : "onbekend"}`),
+  );
+  if (status === "new") {
+    body.append(el("div", { class: "buttons" },
+      el("button", { class: "ghost", onclick: () => { setMode("manage"); showCode(code); } }, "Inboeken")));
+  } else if (state === "expired") {
+    body.append(discardList(code, places, errors));
+  } else if (places.length) {
+    body.append(useForm(code, places, errors));
+  }
+  body.append(errors);
+  return body;
+}
+
+function useForm(code, places, errors) {
+  const count = el("input", { class: "count", type: "number", min: "1", max: String(places[0].units), value: "1", inputmode: "numeric" });
+  const options = places.map((place, index) => {
+    const radio = el("input", { type: "radio", name: "place", value: String(index), checked: index === 0 });
+    radio.addEventListener("change", () => {
+      count.max = String(place.units);
+      if (parseInt(count.value, 10) > place.units) count.value = String(place.units);
+    });
+    return el("label", { class: "option" }, radio, el("span", {}, placeLabel(place)));
+  });
+  const submit = el("button", { class: "primary big" }, "Gebruikt");
+  const form = el("form", { class: "inline-form" },
+    el("fieldset", { class: "places" }, el("legend", {}, "Waar komt het vandaan?"), options),
+    el("label", {}, "Hoeveel stuks?", count),
+    submit,
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const place = places[parseInt(form.querySelector("input[name=place]:checked").value, 10)];
+    const used = parseInt(count.value, 10);
+    run(submit, errors, async () => {
+      await call("use", { code, count: used, loose_id: place.kind === "loose" ? place.id : null });
+      toast(`${pluralUnits(used)} afgeboekt als gebruikt`);
+      await showCode(code);
+    });
+  });
+  return form;
+}
+
+function discardList(code, places, errors) {
+  return el("div", { class: "inline-form" },
+    el("p", { class: "muted" }, "Gooi deze stuks weg volgens het protocol van de praktijk en boek ze hier af."),
+    places.map((place) => {
+      const button = el("button", { class: "danger" }, "Weggooien");
+      button.addEventListener("click", () => run(button, errors, async () => {
+        if (place.kind === "pack") await call("check_out", { code, reason: "discarded" });
+        else await call("check_out_loose", { id: place.id, count: place.units, reason: "discarded" });
+        toast(`${pluralUnits(place.units)} afgeboekt als weggegooid`);
+        await showCode(code);
+      }));
+      return el("div", { class: "discard-row" }, el("span", {}, placeLabel(place)), button);
+    }),
+  );
 }
 
 function daysUntil(iso) {
@@ -445,7 +557,7 @@ function stockRows(line, showLocation) {
   const area = el("div");
   const actions = el("div", { class: "buttons" });
   if (line.kind === "pack") {
-    actions.append(el("button", { class: "ghost", onclick: () => { selectTab("scan"); showCode(codeFor(line)); } }, "Details"));
+    actions.append(el("button", { class: "ghost", onclick: () => { setMode("manage"); selectTab("scan"); showCode(codeFor(line)); } }, "Details"));
   } else {
     actions.append(
       el("button", { class: "ghost", onclick: () => area.replaceChildren(looseMoveForm(line, errors)) }, "Verplaatsen"),
@@ -683,6 +795,9 @@ async function main() {
   $("tab-stock").addEventListener("click", () => selectTab("stock"));
   $("camera-start").addEventListener("click", startCamera);
   $("camera-stop").addEventListener("click", stopCamera);
+  $("mode-manage").addEventListener("click", () => setMode("manage"));
+  $("mode-use").addEventListener("click", () => setMode("use"));
+  setMode(scanMode);
   $("manual").addEventListener("submit", (event) => {
     event.preventDefault();
     const code = $("manual-code").value;
