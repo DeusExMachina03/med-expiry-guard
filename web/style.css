@@ -83,6 +83,10 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .btn.pri:hover { background: #2A63D4; }
 .btn.dan { background: var(--error-tint); border-color: transparent; color: var(--error); }
 .btn.dan:hover { background: #FBDCD8; }
+.btn.use { background: var(--ok-tint); border-color: transparent; color: var(--ok); }
+.btn.use:hover { background: #D3EEDF; }
+.btn.scan { background: var(--electric-tint); border-color: transparent; color: var(--electric); }
+.btn.scan:hover { background: #DCE7FC; }
 .btn.gh { border-color: transparent; background: transparent; }
 .btn.gh:hover { background: var(--soft); }
 .btn.square { width: 32px; padding: 0; }

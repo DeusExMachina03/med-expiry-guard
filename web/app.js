@@ -190,6 +190,10 @@ const ICONS = {
   cabinet: "M4 4h16v16H4zM12 4v16M10 12h.01M14 12h.01",
   room: "M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21zM12 7.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
   plus: "M12 5v14M5 12h14",
+  scan: "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10",
+  use: "M18 2l4 4M17 7l3-3M19 9 8.7 19.3a2.4 2.4 0 0 1-3.4 0l-.6-.6a2.4 2.4 0 0 1 0-3.4L15 5M9 11l4 4M5 19l-3 3M14 4l6 6", // syringe
+  move: "M16 3l4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16",
+  trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
 };
 
 function svgIcon(name) {
@@ -485,15 +489,20 @@ function stockRows(line) {
   const errors = el("div");
   const area = el("div");
   const actions = el("div", { class: "row-actions" });
+  // One colour per kind of action: green = use, blue = scanner, grey = move, red = book out.
+  const action = (kind, iconName, label, onclick) =>
+    el("button", { type: "button", class: `btn small-btn ${kind}`, onclick }, svgIcon(iconName), label);
   if (line.kind === "pack") {
     actions.append(
-      el("button", { type: "button", class: "btn small-btn", onclick: () => openCode(codeFor(line), "manage") }, "Openen in scanner"),
-      el("button", { type: "button", class: "btn small-btn", onclick: () => openCode(codeFor(line), "use") }, "Gebruiken"),
+      line.days < 0
+        ? action("dan", "trash", "Weggooien", () => openCode(codeFor(line), "use"))
+        : action("use", "use", "Gebruiken", () => openCode(codeFor(line), "use")),
+      action("scan", "scan", "Openen in scanner", () => openCode(codeFor(line), "manage")),
     );
   } else {
     actions.append(
-      el("button", { type: "button", class: "btn small-btn", onclick: () => area.replaceChildren(looseMoveForm(line, errors)) }, "Verplaatsen"),
-      el("button", { type: "button", class: "btn dan small-btn", onclick: () => area.replaceChildren(looseCheckOutForm(line, errors)) }, "Afboeken"),
+      action("", "move", "Verplaatsen", () => area.replaceChildren(looseMoveForm(line, errors))),
+      action("dan", "trash", "Afboeken", () => area.replaceChildren(looseCheckOutForm(line, errors))),
     );
   }
   const detail = el("tr", { class: "detail", hidden: true }, el("td", { colspan: "4" }, actions, area, errors));
