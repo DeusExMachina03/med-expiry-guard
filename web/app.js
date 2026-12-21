@@ -164,7 +164,7 @@ async function run(button, errorBox, work) {
   try {
     await work();
   } catch (error) {
-    errorBox.replaceChildren(el("p", { class: "message error" }, error.message));
+    errorBox.replaceChildren(alertBox("error", error.message));
   } finally {
     button.disabled = false;
   }
@@ -186,7 +186,7 @@ async function showCode(code) {
   try {
     info = await call("lookup", { code: code.trim() });
   } catch (error) {
-    result.replaceChildren(el("div", { class: "card" }, el("p", { class: "message error" }, error.message)));
+    result.replaceChildren(el("div", { class: "card" }, alertBox("error", error.message)));
     return;
   }
   await refreshOverview(); // keeps the list of rooms current
@@ -211,7 +211,7 @@ function card(code, info) {
   else if (status === "in_stock") body.append(packActions(code, line, errors));
   else {
     const what = { empty: "Deze doos is leeg.", used: "Deze doos is afgeboekt als gebruikt.", discarded: "Deze doos is afgeboekt als weggegooid." };
-    body.append(el("p", { class: "message" }, what[status] || "Deze doos is niet meer op voorraad."));
+    body.append(alertBox("none", what[status] || "Deze doos is niet meer op voorraad."));
   }
   body.append(errors);
   return body;
@@ -268,7 +268,7 @@ function useCard(code, info) {
   const errors = el("div");
   const [state, text] = useBanner(info);
   const body = el("div", { class: "card use-card" },
-    el("p", { class: `banner ${state}`, role: "status" }, text),
+    alertBox(state, text),
     el("h2", {}, product ? product.name : "Onbekend product"),
     el("p", { class: "muted" }, `Batch ${scan.batch || "–"} · houdbaar tot ${scan.expiry ? formatDate(scan.expiry) : "onbekend"}`),
   );
@@ -518,6 +518,37 @@ const ICONS = {
   loose: "M10 3h4M10.5 3v3.5L8 10v9a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-9l-2.5-3.5V3M8 14h8",
 };
 
+// Alerts, after the "Alert" component on 21st.dev (sean0205/alert-1, default solid
+// look): a coloured row with a filled icon in front of one line of text.
+// Icons are Remix Icon "fill" shapes (Apache-2.0), drawn here instead of loaded.
+const ALERT_ICONS = {
+  // checkbox-circle-fill: fine to use
+  ok: "M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22ZM17.4571 9.45711L11 15.9142L6.79289 11.7071L8.20711 10.2929L11 13.0858L16.0429 8.04289L17.4571 9.45711Z",
+  // error-warning-fill: expires soon, or something went wrong
+  soon: "M12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22ZM11 15V17H13V15H11ZM11 7V13H13V7H11Z",
+  // spam-3-fill, a stop sign: do not use
+  expired: "M15.936 2.50098L21.501 8.06595V15.936L15.936 21.501H8.06595L2.50098 15.936V8.06595L8.06595 2.50098H15.936ZM8.00024 11.0002V13.0002H16.0002V11.0002H8.00024Z",
+  // information-fill: nothing to do here
+  none: "M12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22ZM11 11V17H13V11H11ZM11 7V9H13V7H11Z",
+};
+ALERT_ICONS.error = ALERT_ICONS.soon;
+
+// state: ok | soon | expired | error | none
+function alertBox(state, text) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", ALERT_ICONS[state]);
+  svg.append(path);
+  const urgent = state === "expired" || state === "error";
+  return el("div", { class: `alert ${state}`, role: urgent ? "alert" : "status" },
+    el("span", { class: "alert-icon" }, svg),
+    el("span", { class: "alert-title" }, text),
+  );
+}
+
 function icon(kind) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
@@ -720,7 +751,7 @@ async function scanFrame() {
 
 function showCameraMessage(text) {
   const message = $("camera-message");
-  message.textContent = text;
+  message.replaceChildren(alertBox("soon", text));
   message.hidden = false;
 }
 
@@ -833,7 +864,7 @@ async function main() {
   } catch (error) {
     console.error(error);
     $("loading").replaceChildren(
-      el("p", { class: "message error" }, "De scanner kon niet starten. Controleer je internetverbinding en herlaad de pagina."),
+      alertBox("error", "De scanner kon niet starten. Controleer je internetverbinding en herlaad de pagina."),
       el("p", { class: "muted" }, String(error.message || error)),
     );
   }
