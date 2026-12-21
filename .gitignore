@@ -8,3 +8,5 @@ dist/
 build/
 .env
 *.db
+# copied from src/ by tools/serve.py and the Netlify build
+web/py/

@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Voorraadscanner (demo) · Curavix</title>
+  <meta name="description" content="Scan de code op een medicijndoos en zie per ruimte wat er binnenkort verloopt. Demo: alle gegevens blijven op je eigen apparaat.">
+  <meta name="theme-color" content="#12294A">
+  <link rel="icon" href="img/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="https://curavix.nl" aria-label="Curavix">
+      <img src="img/wordmark-navy.svg" alt="Curavix" width="106" height="28">
+    </a>
+    <div class="title">
+      <h1>Voorraadscanner</h1>
+      <p class="badge">Demo · je gegevens blijven op dit apparaat</p>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" id="tab-scan" aria-controls="panel-scan" aria-selected="true">Scannen</button>
+    <button role="tab" id="tab-stock" aria-controls="panel-stock" aria-selected="false">Voorraad</button>
+  </nav>
+
+  <main>
+    <div id="loading" class="loading" role="status">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="loading-text">De scanner wordt geladen…</p>
+      <p class="muted">De eerste keer duurt dit even: we laden Python in je browser.</p>
+    </div>
+
+    <section id="panel-scan" role="tabpanel" aria-labelledby="tab-scan" hidden>
+      <div class="camera">
+        <video id="video" playsinline muted></video>
+        <div id="camera-idle" class="camera-idle">
+          <button id="camera-start" class="primary">Camera starten</button>
+          <p class="muted">Richt de camera op de vierkante code op de doos.</p>
+        </div>
+        <button id="camera-stop" class="ghost camera-stop" hidden>Stoppen</button>
+      </div>
+      <p id="camera-message" class="message" hidden></p>
+
+      <form id="manual" class="manual">
+        <label for="manual-code">Of typ de code over</label>
+        <div class="row">
+          <input id="manual-code" autocomplete="off" spellcheck="false"
+                 placeholder="(01)…(17)…(10)…(21)…">
+          <button class="primary">Zoek</button>
+        </div>
+      </form>
+
+      <div class="samples">
+        <p class="muted">Geen doos bij de hand? Probeer een verzonnen code:</p>
+        <div id="sample-codes" class="chips"></div>
+      </div>
+
+      <div id="result"></div>
+    </section>
+
+    <section id="panel-stock" role="tabpanel" aria-labelledby="tab-stock" hidden>
+      <div id="stock"></div>
+      <form id="add-location" class="card subtle">
+        <label for="location-name">Ruimte toevoegen</label>
+        <div class="row">
+          <input id="location-name" placeholder="bijvoorbeeld visitetas 2" autocomplete="off">
+          <button class="ghost">Toevoegen</button>
+        </div>
+      </form>
+    </section>
+
+    <p id="toast" class="toast" role="status" hidden></p>
+  </main>
+
+  <footer class="bottom">
+    <div class="actions">
+      <button id="export" class="ghost">Exporteren</button>
+      <label class="ghost button" for="import-file">Importeren</label>
+      <input id="import-file" type="file" accept=".db,.sqlite,application/octet-stream" hidden>
+      <button id="load-sample" class="ghost" hidden>Voorbeeldvoorraad laden</button>
+    </div>
+    <p class="muted">
+      Alles wat je hier scant, blijft in de browser van dit apparaat. Wij ontvangen niets.
+      De code op een medicijndoos bevat geen patiëntgegevens.
+    </p>
+    <p class="muted">
+      Een demo van <a href="https://curavix.nl">Curavix</a> ·
+      <a href="https://github.com/DeusExMachina03/med-expiry-guard">broncode op GitHub</a>
+    </p>
+  </footer>
+</body>
+</html>

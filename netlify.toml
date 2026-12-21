@@ -1,0 +1,6 @@
+# Netlify: plain static site in web/, no build tools.
+# The build step only copies the Python package next to the page, so the
+# browser runs exactly the same code as the terminal (one source of truth).
+[build]
+  command = "mkdir -p web/py && cp -r src/med_expiry_guard web/py/"
+  publish = "web"

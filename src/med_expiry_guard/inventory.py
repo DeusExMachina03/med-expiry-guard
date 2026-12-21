@@ -92,11 +92,31 @@ _STOCK_ORDER = " ORDER BY expiry, name, kind DESC, location, id"
 
 
 class InventoryError(ValueError):
-    """Raised when an action is refused. Nothing is changed when this happens."""
+    """Raised when an action is refused. Nothing is changed when this happens.
+
+    `code` is a short fixed name for the kind of refusal (for example
+    "not_enough_units") and `details` holds the numbers or names that go
+    with it. The web page uses them to show the message in Dutch.
+    """
+
+    def __init__(self, message: str, code: str = "error", **details):
+        super().__init__(message)
+        self.code = code
+        self.details = details
 
 
 class UnknownProductError(InventoryError):
     """A product code we have not seen before: we need its name and pack size."""
+
+    def __init__(self, message: str, **details):
+        super().__init__(message, "unknown_product", **details)
+
+
+@dataclass(frozen=True)
+class Product:
+    gtin: str
+    name: str
+    units_per_pack: int
 
 
 @dataclass(frozen=True)
@@ -168,17 +188,43 @@ class Inventory:
     def add_location(self, name: str) -> None:
         name = name.strip()
         if not name:
-            raise InventoryError("A location needs a name")
+            raise InventoryError("A location needs a name", "location_name_empty")
         with self._db:
             try:
                 self._db.execute("INSERT INTO locations (name) VALUES (?)", (name,))
             except sqlite3.IntegrityError:
-                raise InventoryError(f"Location {name!r} already exists") from None
+                raise InventoryError(
+                    f"Location {name!r} already exists", "location_exists", name=name
+                ) from None
 
     def set_product(self, gtin: str, name: str, units_per_pack: int) -> None:
         """Remember the name and pack size for a product code."""
         with self._db:
             self._save_product(gtin, name, units_per_pack)
+
+    def product(self, gtin: str) -> Product | None:
+        """The remembered name and pack size for a product code, if any."""
+        row = self._product(gtin)
+        if row is None:
+            return None
+        return Product(row["gtin"], row["name"], row["units_per_pack"])
+
+    def pack_status(self, code: str) -> str | None:
+        """in_stock, empty, used or discarded; None if this pack was never checked in."""
+        scan = parse(code)
+        row = self._db.execute(
+            "SELECT status FROM packs WHERE gtin = ? AND serial = ?", (scan.gtin, scan.serial)
+        ).fetchone()
+        return row["status"] if row else None
+
+    def pack_line(self, code: str) -> StockLine | None:
+        """The stock line for this pack, or None if it is not in stock."""
+        scan = parse(code)
+        row = self._db.execute(
+            "SELECT id FROM packs WHERE gtin = ? AND serial = ? AND status = 'in_stock'",
+            (scan.gtin, scan.serial),
+        ).fetchone()
+        return self._line("pack", row["id"]) if row else None
 
     # --- packs ---------------------------------------------------------------
 
@@ -199,10 +245,11 @@ class Inventory:
         scan = parse(code)
         if not scan.serial:
             raise InventoryError(
-                "This code has no serial number (AI 21); only packs with a serial number can be checked in"
+                "This code has no serial number (AI 21); only packs with a serial number can be checked in",
+                "no_serial",
             )
         if scan.expiry is None:
-            raise InventoryError("This code has no expiry date (AI 17)")
+            raise InventoryError("This code has no expiry date (AI 17)", "no_expiry")
 
         with self._db:
             location_id = self._location_id(location)
@@ -210,7 +257,8 @@ class Inventory:
             if product is None:
                 if name is None or units_per_pack is None:
                     raise UnknownProductError(
-                        f"Unknown product {scan.gtin}: give its name and the number of units per pack"
+                        f"Unknown product {scan.gtin}: give its name and the number of units per pack",
+                        gtin=scan.gtin,
                     )
                 self._save_product(scan.gtin, name, units_per_pack)
                 product = self._product(scan.gtin)
@@ -219,7 +267,11 @@ class Inventory:
                 "SELECT 1 FROM packs WHERE gtin = ? AND serial = ?", (scan.gtin, scan.serial)
             ).fetchone()
             if known:
-                raise InventoryError(f"This pack (serial {scan.serial}) was already checked in")
+                raise InventoryError(
+                    f"This pack (serial {scan.serial}) was already checked in",
+                    "already_checked_in",
+                    serial=scan.serial,
+                )
 
             cursor = self._db.execute(
                 "INSERT INTO packs (gtin, serial, batch, expiry, location_id, units_left)"
@@ -243,7 +295,9 @@ class Inventory:
             pack = self._pack_in_stock(code)
             location_id = self._location_id(location)
             if location_id == pack["location_id"]:
-                raise InventoryError(f"This pack is already in {location}")
+                raise InventoryError(
+                    f"This pack is already in {location}", "same_location", location=location
+                )
             self._db.execute("UPDATE packs SET location_id = ? WHERE id = ?", (location_id, pack["id"]))
             self._log(now, "move", pack["id"], location, pack["units_left"])
         return self._line("pack", pack["id"])
@@ -261,7 +315,11 @@ class Inventory:
             pack = self._pack_in_stock(code)
             location_id = self._location_id(location)
             if count > pack["units_left"]:
-                raise InventoryError(f"Only {pack['units_left']} units left in this pack")
+                raise InventoryError(
+                    f"Only {pack['units_left']} units left in this pack",
+                    "not_enough_units",
+                    left=pack["units_left"],
+                )
             left = pack["units_left"] - count
             self._db.execute(
                 "UPDATE packs SET units_left = ?, status = ? WHERE id = ?",
@@ -290,9 +348,13 @@ class Inventory:
             loose = self._loose(loose_id)
             location_id = self._location_id(location)
             if location_id == loose["location_id"]:
-                raise InventoryError(f"These units are already in {location}")
+                raise InventoryError(
+                    f"These units are already in {location}", "same_location", location=location
+                )
             if count > loose["units"]:
-                raise InventoryError(f"Only {loose['units']} loose units here")
+                raise InventoryError(
+                    f"Only {loose['units']} loose units here", "not_enough_units", left=loose["units"]
+                )
             self._db.execute("UPDATE loose_units SET units = units - ? WHERE id = ?", (count, loose_id))
             target_id = self._add_loose(loose["pack_id"], location_id, count)
             self._log(now, "move_loose", loose["pack_id"], location, count)
@@ -307,7 +369,9 @@ class Inventory:
         with self._db:
             loose = self._loose(loose_id)
             if count > loose["units"]:
-                raise InventoryError(f"Only {loose['units']} loose units here")
+                raise InventoryError(
+                    f"Only {loose['units']} loose units here", "not_enough_units", left=loose["units"]
+                )
             self._db.execute("UPDATE loose_units SET units = units - ? WHERE id = ?", (count, loose_id))
             self._log(now, "check_out_loose", loose["pack_id"], loose["location"], count, reason)
 
@@ -329,7 +393,7 @@ class Inventory:
     ) -> list[StockLine]:
         """Everything that expires within the given number of days, or already has."""
         if within_days < 0:
-            raise InventoryError("The number of days cannot be negative")
+            raise InventoryError("The number of days cannot be negative", "negative_days")
         limit = (today or date.today()) + timedelta(days=within_days)
         rows = self._db.execute(
             f"SELECT * FROM ({_STOCK_SQL}) WHERE expiry <= ?" + _STOCK_ORDER, (limit.isoformat(),)
@@ -343,7 +407,7 @@ class Inventory:
             "SELECT id FROM packs WHERE gtin = ? AND serial = ?", (scan.gtin, scan.serial)
         ).fetchone()
         if pack is None:
-            raise InventoryError("This pack was never checked in")
+            raise InventoryError("This pack was never checked in", "not_checked_in")
         rows = self._db.execute(
             "SELECT at, action, location, units, reason FROM events WHERE pack_id = ? ORDER BY id",
             (pack["id"],),
@@ -357,10 +421,10 @@ class Inventory:
 
     def _save_product(self, gtin: str, name: str, units_per_pack: int) -> None:
         if not is_valid_gtin(gtin):
-            raise InventoryError(f"{gtin!r} is not a valid product code")
+            raise InventoryError(f"{gtin!r} is not a valid product code", "invalid_gtin", gtin=gtin)
         name = name.strip()
         if not name:
-            raise InventoryError("A product needs a name")
+            raise InventoryError("A product needs a name", "product_name_empty")
         units_per_pack = _positive(units_per_pack)
         self._db.execute(
             "INSERT INTO products (gtin, name, units_per_pack) VALUES (?, ?, ?)"
@@ -376,7 +440,9 @@ class Inventory:
         row = self._db.execute("SELECT id FROM locations WHERE name = ?", (name.strip(),)).fetchone()
         if row is None:
             known = ", ".join(self.locations())
-            raise InventoryError(f"Unknown location {name!r} (known: {known})")
+            raise InventoryError(
+                f"Unknown location {name!r} (known: {known})", "unknown_location", location=name
+            )
         return row["id"]
 
     def _pack_in_stock(self, code: str) -> sqlite3.Row:
@@ -387,9 +453,13 @@ class Inventory:
             (scan.gtin, scan.serial),
         ).fetchone()
         if pack is None:
-            raise InventoryError("This pack was never checked in")
+            raise InventoryError("This pack was never checked in", "not_checked_in")
         if pack["status"] != "in_stock":
-            raise InventoryError(f"This pack is no longer in stock ({pack['status']})")
+            raise InventoryError(
+                f"This pack is no longer in stock ({pack['status']})",
+                "not_in_stock",
+                status=pack["status"],
+            )
         return pack
 
     def _loose(self, loose_id: int) -> sqlite3.Row:
@@ -399,7 +469,7 @@ class Inventory:
             (loose_id,),
         ).fetchone()
         if row is None:
-            raise InventoryError(f"No loose units with id {loose_id}")
+            raise InventoryError(f"No loose units with id {loose_id}", "unknown_loose", id=loose_id)
         return row
 
     def _add_loose(self, pack_id: int, location_id: int, count: int) -> int:
@@ -453,11 +523,15 @@ def _to_line(row: sqlite3.Row) -> StockLine:
 
 def _positive(count: int) -> int:
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-        raise InventoryError(f"The number of units must be 1 or more, got {count!r}")
+        raise InventoryError(
+            f"The number of units must be 1 or more, got {count!r}", "count_invalid"
+        )
     return count
 
 
 def _reason(reason: str) -> str:
     if reason not in REASONS:
-        raise InventoryError(f"Reason must be one of {', '.join(REASONS)}, got {reason!r}")
+        raise InventoryError(
+            f"Reason must be one of {', '.join(REASONS)}, got {reason!r}", "bad_reason"
+        )
     return reason

@@ -307,6 +307,58 @@ def test_history_records_actions(inv):
     assert events[2].units == 8
 
 
+# --- error codes and lookups (used by the web page) --------------------------
+
+
+@pytest.mark.parametrize(
+    "action, expected_code",
+    [
+        (lambda inv: inv.add_location("koelkast"), "location_exists"),
+        (lambda inv: inv.check_in(code("S9"), "kelder"), "unknown_location"),
+        (lambda inv: inv.check_in(code("S1"), "spoedkast"), "already_checked_in"),
+        (lambda inv: inv.check_in(code("S1", gtin=DICLOFENAC), "spoedkast"), "unknown_product"),
+        (lambda inv: inv.take_units(code("S1"), 0, "dokterstas"), "count_invalid"),
+        (lambda inv: inv.move_pack(code("NOPE"), "koelkast"), "not_checked_in"),
+        (lambda inv: inv.check_out(code("S1"), "lost"), "bad_reason"),
+        (lambda inv: inv.check_out_loose(999, 1, "used"), "unknown_loose"),
+    ],
+)
+def test_errors_carry_a_code(inv, action, expected_code):
+    inv.check_in(code("S1"), "spoedkast")
+    with pytest.raises(InventoryError) as info:
+        action(inv)
+    assert info.value.code == expected_code
+
+
+def test_not_enough_units_details(inv):
+    inv.check_in(code("S1"), "spoedkast")
+    inv.take_units(code("S1"), 2, "dokterstas")
+    with pytest.raises(InventoryError) as info:
+        inv.take_units(code("S1"), 9, "dokterstas")
+    assert info.value.code == "not_enough_units"
+    assert info.value.details == {"left": 8}
+
+
+def test_product_lookup(inv):
+    product = inv.product(ADRENALINE)
+    assert product.name == "Adrenaline 1 mg/ml"
+    assert product.units_per_pack == 10
+    assert inv.product(DICLOFENAC) is None
+
+
+def test_pack_status_and_line(inv):
+    assert inv.pack_status(code("S1")) is None
+    assert inv.pack_line(code("S1")) is None
+
+    inv.check_in(code("S1"), "spoedkast")
+    assert inv.pack_status(code("S1")) == "in_stock"
+    assert inv.pack_line(code("S1")).location == "spoedkast"
+
+    inv.check_out(code("S1"), "discarded")
+    assert inv.pack_status(code("S1")) == "discarded"
+    assert inv.pack_line(code("S1")) is None
+
+
 def test_data_survives_reopening(tmp_path):
     path = tmp_path / "keep.db"
     with Inventory(path) as first:
