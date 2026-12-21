@@ -10,3 +10,7 @@ build/
 *.db
 # copied from src/ by tools/serve.py and the Netlify build
 web/py/
+# local working notes, not part of the project
+CLAUDE.md
+.claude/
+docs/superpowers/

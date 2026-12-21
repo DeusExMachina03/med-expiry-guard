@@ -5,6 +5,7 @@ description = "Scan the GS1 DataMatrix code on medicine packs and get warned bef
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Luka Knezevic" }]
+license = { text = "MIT" }
 dependencies = []
 
 [project.scripts]
