@@ -194,7 +194,14 @@ const ICONS = {
   use: "M18 2l4 4M17 7l3-3M19 9 8.7 19.3a2.4 2.4 0 0 1-3.4 0l-.6-.6a2.4 2.4 0 0 1 0-3.4L15 5M9 11l4 4M5 19l-3 3M14 4l6 6", // syringe
   move: "M16 3l4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16",
   trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+  take: "M4 11v7l8 4 8-4v-7M4 11l8 4 8-4M12 15v7M12 2v8M9 5l3-3 3 3", // units out of the box
 };
+
+// A button with an icon in front: action("use", "use", "Gebruiken", onclick).
+// Colours: use = green, scan/take = blue, dan = red, "" = grey.
+function action(kind, iconName, label, onclick) {
+  return el("button", { type: "button", class: `btn small-btn ${kind}`, onclick }, svgIcon(iconName), label);
+}
 
 function svgIcon(name) {
   const ns = "http://www.w3.org/2000/svg";
@@ -435,12 +442,10 @@ function renderAttention(lines) {
     const state = expiryState(line.days);
     const when = line.days < 0 ? `verlopen sinds ${formatDate(line.expiry)}` : expiryLabel(line.days);
     const amount = line.kind === "pack" ? `doos ${line.units}/${line.units_per_pack}` : `${line.units} los`;
-    const button = line.days < 0
-      ? el("button", { type: "button", class: "btn dan small-btn" }, "Weggooien")
-      : el("button", { type: "button", class: "btn small-btn" }, "Gebruiken");
     // Both open the scanner in "Gebruiken" for this box: there the doctor picks the
     // place, and an expired box only offers "Weggooien".
-    button.addEventListener("click", () => openCode(codeFor(line), "use"));
+    const open = () => openCode(codeFor(line), "use");
+    const button = line.days < 0 ? action("dan", "trash", "Weggooien", open) : action("use", "use", "Gebruiken", open);
     return el("div", { class: "att-row" },
       media(state === "expired" ? "expired" : "soon", state),
       el("div", { class: "grow" },
@@ -489,9 +494,6 @@ function stockRows(line) {
   const errors = el("div");
   const area = el("div");
   const actions = el("div", { class: "row-actions" });
-  // One colour per kind of action: green = use, blue = scanner, grey = move, red = book out.
-  const action = (kind, iconName, label, onclick) =>
-    el("button", { type: "button", class: `btn small-btn ${kind}`, onclick }, svgIcon(iconName), label);
   if (line.kind === "pack") {
     actions.append(
       line.days < 0
@@ -724,9 +726,9 @@ function packActions(code, line, errors) {
   const show = (form) => area.replaceChildren(form);
   return [
     el("div", { class: "row-actions" },
-      el("button", { type: "button", class: "btn pri", onclick: () => show(takeForm(code, line, errors)) }, "Stuks eruit"),
-      el("button", { type: "button", class: "btn", onclick: () => show(moveForm(code, line, errors)) }, "Verplaatsen"),
-      el("button", { type: "button", class: "btn dan", onclick: () => show(checkOutForm(code, line, errors)) }, "Afboeken"),
+      action("take", "take", "Stuks eruit", () => show(takeForm(code, line, errors))),
+      action("", "move", "Verplaatsen", () => show(moveForm(code, line, errors))),
+      action("dan", "trash", "Afboeken", () => show(checkOutForm(code, line, errors))),
     ),
     area,
   ];
@@ -821,7 +823,7 @@ function useCard(code, info) {
   );
   if (status === "new") {
     body.append(el("div", { class: "row-actions" },
-      el("button", { type: "button", class: "btn", onclick: () => setMode("manage") }, "Inboeken")));
+      action("scan", "plus", "Inboeken", () => setMode("manage"))));
   } else if (state === "expired") {
     body.append(discardList(code, places, product, errors));
   } else if (places.length) {
@@ -841,7 +843,7 @@ function useForm(code, places, product, errors) {
     });
     return el("label", { class: "option" }, radio, el("span", {}, placeLabel(place)));
   });
-  const submit = el("button", { class: "btn pri big" }, "Gebruikt");
+  const submit = el("button", { class: "btn use big" }, svgIcon("use"), "Gebruikt");
   const form = el("form", {},
     el("fieldset", { class: "places" }, el("legend", {}, "Waar komt het vandaan?"), options),
     el("div", { class: "inline-row" }, el("label", { for: "use-count", class: "field-label" }, "Hoeveel stuks?"), count),
@@ -865,7 +867,7 @@ function discardList(code, places, product, errors) {
   return el("div", { class: "places" },
     el("p", { class: "mu small" }, "Gooi deze stuks weg volgens het protocol van de praktijk en boek ze hier af."),
     places.map((place) => {
-      const button = el("button", { type: "button", class: "btn dan small-btn" }, "Weggooien");
+      const button = action("dan", "trash", "Weggooien");
       button.addEventListener("click", () => run(button, errors, async () => {
         if (place.kind === "pack") await call("check_out", { code, reason: "discarded" });
         else await call("check_out_loose", { id: place.id, count: place.units, reason: "discarded" });
