@@ -5,102 +5,173 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Voorraadscanner (demo) · Curavix</title>
   <meta name="description" content="Scan de code op een medicijndoos en zie per ruimte wat er binnenkort verloopt. Demo: alle gegevens blijven op je eigen apparaat.">
-  <meta name="theme-color" content="#12294A">
+  <meta name="theme-color" content="#FFFFFF">
   <link rel="icon" href="img/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preload" href="fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <header class="top">
-    <a class="brand" href="https://curavix.nl" aria-label="Curavix">
-      <img src="img/wordmark-navy.svg" alt="Curavix" width="106" height="28">
-    </a>
-    <div class="title">
-      <h1>Voorraadscanner</h1>
-      <p class="badge">Demo · je gegevens blijven op dit apparaat</p>
+  <!-- Desktop: side bar with the rooms -->
+  <aside id="sidebar" class="sidebar" aria-label="Werkplek">
+    <div class="side-brand">
+      <a href="https://curavix.nl" aria-label="Curavix"><img src="img/wordmark-navy.svg" alt="Curavix" width="84" height="22"></a>
+      <span class="side-product">Voorraad</span>
     </div>
-  </header>
-
-  <nav class="tabs" role="tablist">
-    <button role="tab" id="tab-scan" aria-controls="panel-scan" aria-selected="true">Scannen</button>
-    <button role="tab" id="tab-stock" aria-controls="panel-stock" aria-selected="false">Voorraad</button>
-  </nav>
-
-  <main>
-    <div id="loading" class="loading" role="status">
-      <div class="spinner" aria-hidden="true"></div>
-      <p id="loading-text">De scanner wordt geladen…</p>
-      <p class="muted">De eerste keer duurt dit even: we laden Python in je browser.</p>
+    <div class="side-actions">
+      <button type="button" id="side-scan" class="btn pri grow">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>
+        Scannen
+      </button>
+      <button type="button" id="side-search" class="btn square" aria-label="Zoeken in de voorraad">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"/></svg>
+      </button>
     </div>
-
-    <section id="panel-scan" role="tabpanel" aria-labelledby="tab-scan" hidden>
-      <div class="mode" role="group" aria-label="Wat wil je doen?">
-        <button type="button" id="mode-manage" aria-pressed="true">Inboeken en beheren</button>
-        <button type="button" id="mode-use" aria-pressed="false">Gebruiken</button>
-      </div>
-      <p id="mode-hint" class="muted mode-hint"></p>
-      <div class="camera">
-        <video id="video" playsinline muted></video>
-        <div class="viewfinder corner-frame" aria-hidden="true">
-          <span class="corner tl"></span><span class="corner tr"></span>
-          <span class="corner bl"></span><span class="corner br"></span>
-        </div>
-        <div id="camera-idle" class="camera-idle">
-          <button id="camera-start" class="primary">Camera starten</button>
-          <p class="muted">Richt de camera op de vierkante code op de doos.</p>
-        </div>
-        <button id="camera-stop" class="ghost camera-stop" hidden>Stoppen</button>
-      </div>
-      <div id="camera-message" hidden></div>
-
-      <form id="manual" class="manual">
-        <label for="manual-code">Of typ de code over</label>
-        <div class="row">
-          <input id="manual-code" autocomplete="off" spellcheck="false"
-                 placeholder="(01)…(17)…(10)…(21)…">
-          <button class="primary">Zoek</button>
-        </div>
-      </form>
-
-      <div class="samples">
-        <p class="muted">Geen doos bij de hand? Probeer een verzonnen code:</p>
-        <div id="sample-codes" class="chips"></div>
-      </div>
-
-      <div id="result"></div>
-    </section>
-
-    <section id="panel-stock" role="tabpanel" aria-labelledby="tab-stock" hidden>
-      <div id="stock"></div>
-      <form id="add-location" class="card subtle">
-        <label for="location-name">Ruimte toevoegen</label>
-        <div class="row">
-          <input id="location-name" placeholder="bijvoorbeeld visitetas 2" autocomplete="off">
-          <button class="ghost">Toevoegen</button>
-        </div>
-      </form>
-    </section>
-
-    <p id="toast" class="toast" role="status" hidden></p>
-  </main>
-
-  <footer class="bottom">
-    <div class="actions">
-      <button id="export" class="ghost">Exporteren</button>
-      <label class="ghost button" for="import-file">Importeren</label>
-      <input id="import-file" type="file" accept=".db,.sqlite,application/octet-stream" hidden>
-      <button id="load-sample" class="ghost" hidden>Voorbeeldvoorraad laden</button>
+    <nav aria-label="Locaties" class="side-nav">
+      <div class="lbl">Locaties</div>
+      <div id="side-locations"></div>
+    </nav>
+    <div class="grow"></div>
+    <div class="demo-note">
+      <div class="mono tiny">DEMO</div>
+      <div class="demo-title">Gegevens blijven op dit apparaat</div>
+      <div class="mu small">Er gaat niets naar een server. De code op een doos bevat geen patiëntgegevens.</div>
     </div>
-    <p class="muted">
-      Alles wat je hier scant, blijft in de browser van dit apparaat. Wij ontvangen niets.
-      De code op een medicijndoos bevat geen patiëntgegevens.
-    </p>
-    <p class="muted">
-      Een demo van <a href="https://curavix.nl">Curavix</a> ·
-      <a href="https://github.com/DeusExMachina03/med-expiry-guard">broncode op GitHub</a>
-    </p>
-  </footer>
+    <div class="side-links">
+      <a class="nav mu" href="https://github.com/DeusExMachina03/med-expiry-guard">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4 1.5-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12 12 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
+        Broncode op GitHub
+      </a>
+      <a class="nav mu" href="https://curavix.nl">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>
+        Een demo van Curavix
+      </a>
+    </div>
+  </aside>
+
+  <div class="page">
+    <header class="topbar">
+      <button type="button" id="toggle-sidebar" class="btn gh square desktop-only" aria-label="Zijbalk in- of uitklappen" aria-controls="sidebar" aria-expanded="true">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM9 4v16"/></svg>
+      </button>
+      <span class="divider desktop-only" aria-hidden="true"></span>
+      <nav aria-label="Kruimelpad" class="crumbs desktop-only">
+        <span class="mu">Werkplek</span>
+        <svg class="i mu" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        <span id="crumb-location" class="strong">Alles</span>
+      </nav>
+      <a class="mobile-only mobile-brand" href="https://curavix.nl" aria-label="Curavix"><img src="img/wordmark-navy.svg" alt="Curavix" width="84" height="22"></a>
+      <span class="grow"></span>
+      <div class="menu-wrap">
+        <button type="button" id="practice-button" class="practice" aria-haspopup="menu" aria-expanded="false" aria-controls="practice-menu"
+                aria-label="Praktijkmenu: exporteren, importeren, voorbeeldvoorraad">
+          <span class="practice-text">
+            <span class="practice-name"><span class="desktop-only">Huisartsenpraktijk </span>De Linde</span>
+            <span class="mu small">Demo</span>
+          </span>
+          <span class="avatar" aria-hidden="true">DL</span>
+        </button>
+        <div id="practice-menu" class="menu card" role="menu" hidden>
+          <button type="button" role="menuitem" id="export">Exporteren</button>
+          <button type="button" role="menuitem" id="import">Importeren</button>
+          <button type="button" role="menuitem" id="load-sample">Voorbeeldvoorraad laden</button>
+          <p class="mu small menu-note">Exporteren bewaart de voorraad als bestand. Dat bestand opent ook met het terminalcommando.</p>
+        </div>
+        <input id="import-file" type="file" accept=".db,.sqlite,application/octet-stream" hidden>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <main id="main" class="main">
+        <div id="loading" class="card loading" role="status">
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="loading-text">De voorraad wordt geladen…</p>
+          <p class="mu small">De eerste keer duurt dit even: we laden Python in je browser.</p>
+        </div>
+
+        <div id="dashboard" hidden>
+          <nav aria-label="Locaties" class="chips mobile-only" id="chip-locations"></nav>
+          <div id="stats" class="stats"></div>
+          <section id="attention" class="card attention" aria-labelledby="attention-title"></section>
+          <section class="card stock-card" aria-labelledby="stock-title">
+            <div class="stock-head">
+              <div class="grow">
+                <h2 id="stock-title">Voorraad</h2>
+                <p id="stock-sub" class="mu sub">Alle ruimtes, eerst wat het snelst verloopt</p>
+              </div>
+              <label class="inp search">
+                <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"/></svg>
+                <span class="visually-hidden">Zoeken</span>
+                <input id="search" type="search" placeholder="Zoek op product of batch" autocomplete="off">
+              </label>
+            </div>
+            <div id="stock"></div>
+          </section>
+          <footer class="mobile-only mobile-foot mu small">
+            Gegevens blijven op dit apparaat.
+            <a href="https://github.com/DeusExMachina03/med-expiry-guard">Broncode</a> ·
+            <a href="https://curavix.nl">Curavix</a>
+          </footer>
+        </div>
+      </main>
+
+      <!-- Scanner: a column on desktop, a sheet from the bottom on a phone -->
+      <div id="scanner-backdrop" class="backdrop" hidden></div>
+      <aside id="scanner" class="card scanner" aria-labelledby="scanner-title">
+        <div class="scanner-head">
+          <div class="grow">
+            <h2 id="scanner-title">Scanner</h2>
+            <p class="mu sub">Scan de code op een doos</p>
+          </div>
+          <button type="button" id="scanner-close" class="btn gh square mobile-only" aria-label="Scanner sluiten">
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="tabs" role="group" aria-label="Wat wil je doen?">
+          <button type="button" id="mode-manage" aria-pressed="true">Inboeken en beheren</button>
+          <button type="button" id="mode-use" aria-pressed="false">Gebruiken</button>
+        </div>
+        <div class="camera">
+          <video id="video" playsinline muted></video>
+          <div class="viewfinder" aria-hidden="true"></div>
+          <div id="camera-idle" class="camera-idle">
+            <button type="button" id="camera-start" class="btn">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>
+              Camera starten
+            </button>
+          </div>
+          <span class="camera-hint">Richt op de vierkante code</span>
+          <button type="button" id="camera-stop" class="btn small-btn camera-stop" hidden>Stoppen</button>
+        </div>
+        <div id="camera-message" hidden></div>
+        <p id="mode-hint" class="mu small"></p>
+        <div id="result" aria-live="polite"></div>
+        <details id="manual-box" class="manual-box">
+          <summary>
+            <svg class="i chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+            Code overtypen of voorbeeld proberen
+          </summary>
+          <form id="manual" class="manual">
+            <label for="manual-code" class="field-label">Code van de doos</label>
+            <div class="row">
+              <input id="manual-code" class="input" autocomplete="off" spellcheck="false" placeholder="(01)…(17)…(10)…(21)…">
+              <button class="btn pri">Zoek</button>
+            </div>
+          </form>
+          <p class="mu small">Geen doos bij de hand? Probeer een verzonnen code:</p>
+          <div id="sample-codes" class="sample-codes"></div>
+        </details>
+      </aside>
+    </div>
+  </div>
+
+  <button type="button" id="fab-scan" class="btn pri fab mobile-only">
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>
+    Scannen
+  </button>
+
+  <div id="toast" class="card toast" role="status" hidden></div>
 </body>
 </html>

@@ -4,7 +4,8 @@
 //   1. loads Python in the browser (Pyodide) and our .py files,
 //   2. keeps the SQLite database file in the browser's own storage (IndexedDB),
 //   3. reads DataMatrix codes from the camera (zxing-wasm),
-//   4. draws the page and sends every action to Python as JSON.
+//   4. draws the page ("werkplek": rooms, overview, scanner) and sends every
+//      action to Python as JSON.
 // Nothing is ever sent to a server.
 
 const PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
@@ -22,6 +23,16 @@ let py = null;       // Pyodide
 let app = null;      // the Python WebApp object
 let locations = [];  // names of the rooms, from the last overview
 let sampleInfo = new Map(); // sample code -> {name, units_per_pack}, to pre-fill the form
+
+// What the overview shows
+const view = {
+  overview: null,   // last answer of the "overview" action
+  location: "",     // "" = all rooms
+  status: "",       // "" | "expired" | "soon": filter from the stat cards
+  query: "",        // search box
+  recent: "",       // "kind:id" of the line changed last, marked "zojuist"
+  code: "",         // code shown in the scanner right now
+};
 
 // ---------------------------------------------------------------------------
 // Browser storage (IndexedDB): one record holding the database file
@@ -131,351 +142,32 @@ function el(tag, attrs = {}, ...children) {
 const NL_DATE = new Intl.DateTimeFormat("nl-NL", { day: "2-digit", month: "2-digit", year: "numeric" });
 const formatDate = (iso) => NL_DATE.format(new Date(`${iso}T12:00:00`));
 
-function daysLabel(days) {
-  if (days < 0) return el("span", { class: "days expired" }, `verlopen, ${-days} ${-days === 1 ? "dag" : "dagen"} geleden`);
-  if (days === 0) return el("span", { class: "days expired" }, "verloopt vandaag");
-  return el("span", { class: days <= 42 ? "days soon" : "days fine" }, `nog ${days} ${days === 1 ? "dag" : "dagen"}`);
-}
-
-function unitsLabel(line) {
-  return line.kind === "pack" ? `${line.units}/${line.units_per_pack} in doos` : `${line.units} los`;
-}
-
-function locationSelect(id, exclude) {
-  return el("select", { id }, locations.filter((n) => n !== exclude).map((n) => el("option", { value: n }, n)));
-}
-
-function toast(text) {
-  const t = $("toast");
-  t.textContent = text;
-  t.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 3000);
-}
-
-function setLoading(text) {
-  $("loading-text").textContent = text;
-}
-
-// Run an action from a button; show errors inside the given container.
-async function run(button, errorBox, work) {
-  button.disabled = true;
-  errorBox.replaceChildren();
-  try {
-    await work();
-  } catch (error) {
-    errorBox.replaceChildren(alertBox("error", error.message));
-  } finally {
-    button.disabled = false;
-  }
-}
-
-// Rebuild a code from a stock line (packs are recognised by product code + serial).
-function codeFor(line) {
-  const [y, m, d] = line.expiry.split("-");
-  return `(01)${line.gtin}(17)${y.slice(2)}${m}${d}(10)${line.batch || ""}(21)${line.serial}`;
-}
-
-// ---------------------------------------------------------------------------
-// Scan tab: the card for one box
-// ---------------------------------------------------------------------------
-
-async function showCode(code) {
-  const result = $("result");
-  let info;
-  try {
-    info = await call("lookup", { code: code.trim() });
-  } catch (error) {
-    result.replaceChildren(el("div", { class: "card" }, alertBox("error", error.message)));
-    return;
-  }
-  await refreshOverview(); // keeps the list of rooms current
-  result.replaceChildren(scanMode === "use" ? useCard(code.trim(), info) : card(code.trim(), info));
-  result.scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
-
-function card(code, info) {
-  const { scan, status, product, line } = info;
-  const errors = el("div");
-  const title = product ? product.name : "Onbekend product";
-  const facts = el("dl", { class: "facts" },
-    el("dt", {}, "Vervaldatum"), el("dd", {}, scan.expiry ? [formatDate(scan.expiry), " · ", daysLabel(line ? line.days : daysUntil(scan.expiry))] : "staat niet in de code"),
-    el("dt", {}, "Batch"), el("dd", {}, scan.batch || "–"),
-    el("dt", {}, "Serienummer"), el("dd", {}, scan.serial || "–"),
-    el("dt", {}, "Productcode"), el("dd", {}, scan.gtin),
-    line && [el("dt", {}, "Ligt in"), el("dd", {}, `${line.location} · ${unitsLabel(line)}`)],
-  );
-  const body = el("div", { class: "card" }, el("h2", {}, title), facts);
-
-  if (status === "new") body.append(checkInForm(code, product, errors));
-  else if (status === "in_stock") body.append(packActions(code, line, errors));
-  else {
-    const what = { empty: "Deze doos is leeg.", used: "Deze doos is afgeboekt als gebruikt.", discarded: "Deze doos is afgeboekt als weggegooid." };
-    body.append(alertBox("none", what[status] || "Deze doos is niet meer op voorraad."));
-  }
-  body.append(errors);
-  return body;
-}
-
-// ---------------------------------------------------------------------------
-// Scan tab, "Gebruiken" mode: check a box right before use and book it out
-// ---------------------------------------------------------------------------
-
-let scanMode = readMode();
-
-function readMode() {
-  try {
-    return localStorage.getItem("scan-mode") === "use" ? "use" : "manage";
-  } catch {
-    return "manage"; // storage blocked: start in the normal mode
-  }
-}
-
-function setMode(mode) {
-  scanMode = mode;
-  try { localStorage.setItem("scan-mode", mode); } catch { /* not remembered, that is fine */ }
-  $("mode-manage").setAttribute("aria-pressed", String(mode === "manage"));
-  $("mode-use").setAttribute("aria-pressed", String(mode === "use"));
-  $("mode-hint").textContent = mode === "use"
-    ? "Scan de doos vlak voordat je het middel gebruikt. We controleren de houdbaarheid en boeken het af."
-    : "Scan een doos om hem in te boeken, stuks eruit te halen, te verplaatsen of af te boeken.";
-  $("result").replaceChildren();
-}
-
-function pluralUnits(count) {
-  return `${count} ${count === 1 ? "stuk" : "stuks"}`;
-}
-
-function placeLabel(place) {
-  return place.kind === "pack"
-    ? `In de doos · ${place.location} · ${pluralUnits(place.units)}`
-    : `Los · ${place.location} · ${pluralUnits(place.units)}`;
-}
-
-function useBanner(info) {
-  const { scan, status, places } = info;
-  if (status === "new") return ["none", "Deze doos is nog niet ingeboekt."];
-  if (!places.length) return ["none", "Van deze doos is niets meer op voorraad."];
-  const days = daysUntil(scan.expiry);
-  if (days < 0) return ["expired", `Niet gebruiken: verlopen sinds ${formatDate(scan.expiry)}`];
-  if (days === 0) return ["soon", "Verloopt vandaag: alleen vandaag nog te gebruiken"];
-  if (days <= 42) return ["soon", `Goed te gebruiken · verloopt over ${days} ${days === 1 ? "dag" : "dagen"}`];
-  return ["ok", `Goed te gebruiken · nog ${days} dagen houdbaar`];
-}
-
-function useCard(code, info) {
-  const { scan, status, product, places } = info;
-  const errors = el("div");
-  const [state, text] = useBanner(info);
-  const body = el("div", { class: "card use-card" },
-    alertBox(state, text),
-    el("h2", {}, product ? product.name : "Onbekend product"),
-    el("p", { class: "muted" }, `Batch ${scan.batch || "–"} · houdbaar tot ${scan.expiry ? formatDate(scan.expiry) : "onbekend"}`),
-  );
-  if (status === "new") {
-    body.append(el("div", { class: "buttons" },
-      el("button", { class: "ghost", onclick: () => { setMode("manage"); showCode(code); } }, "Inboeken")));
-  } else if (state === "expired") {
-    body.append(discardList(code, places, errors));
-  } else if (places.length) {
-    body.append(useForm(code, places, errors));
-  }
-  body.append(errors);
-  return body;
-}
-
-function useForm(code, places, errors) {
-  const count = el("input", { class: "count", type: "number", min: "1", max: String(places[0].units), value: "1", inputmode: "numeric" });
-  const options = places.map((place, index) => {
-    const radio = el("input", { type: "radio", name: "place", value: String(index), checked: index === 0 });
-    radio.addEventListener("change", () => {
-      count.max = String(place.units);
-      if (parseInt(count.value, 10) > place.units) count.value = String(place.units);
-    });
-    return el("label", { class: "option" }, radio, el("span", {}, placeLabel(place)));
-  });
-  const submit = el("button", { class: "primary big" }, "Gebruikt");
-  const form = el("form", { class: "inline-form" },
-    el("fieldset", { class: "places" }, el("legend", {}, "Waar komt het vandaan?"), options),
-    el("label", {}, "Hoeveel stuks?", count),
-    submit,
-  );
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const place = places[parseInt(form.querySelector("input[name=place]:checked").value, 10)];
-    const used = parseInt(count.value, 10);
-    run(submit, errors, async () => {
-      await call("use", { code, count: used, loose_id: place.kind === "loose" ? place.id : null });
-      toast(`${pluralUnits(used)} afgeboekt als gebruikt`);
-      await showCode(code);
-    });
-  });
-  return form;
-}
-
-function discardList(code, places, errors) {
-  return el("div", { class: "inline-form" },
-    el("p", { class: "muted" }, "Gooi deze stuks weg volgens het protocol van de praktijk en boek ze hier af."),
-    places.map((place) => {
-      const button = el("button", { class: "danger" }, "Weggooien");
-      button.addEventListener("click", () => run(button, errors, async () => {
-        if (place.kind === "pack") await call("check_out", { code, reason: "discarded" });
-        else await call("check_out_loose", { id: place.id, count: place.units, reason: "discarded" });
-        toast(`${pluralUnits(place.units)} afgeboekt als weggegooid`);
-        await showCode(code);
-      }));
-      return el("div", { class: "discard-row" }, el("span", {}, placeLabel(place)), button);
-    }),
-  );
-}
+const cap = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
 
 function daysUntil(iso) {
   const ms = new Date(`${iso}T12:00:00`) - new Date(`${today()}T12:00:00`);
   return Math.round(ms / 86400000);
 }
 
-function checkInForm(code, product, errors) {
-  const sample = sampleInfo.get(code);
-  const form = el("form", { class: "inline-form" },
-    el("div", {}, el("label", { for: "ci-location" }, "In welke ruimte leg je deze doos?"), locationSelect("ci-location")),
-  );
-  if (!product) {
-    form.append(
-      el("p", { class: "muted" }, "Dit product kennen we nog niet. Vul het één keer in; daarna onthouden we het."),
-      el("div", {}, el("label", { for: "ci-name" }, "Naam"), el("input", { id: "ci-name", required: true, value: sample?.name, placeholder: "bijvoorbeeld Adrenaline 1 mg/ml" })),
-      el("div", {}, el("label", { for: "ci-units" }, "Stuks per doos"), el("input", { id: "ci-units", type: "number", min: "1", required: true, value: sample?.units_per_pack, inputmode: "numeric" })),
-    );
-  }
-  const submit = el("button", { class: "primary" }, "Inboeken");
-  form.append(el("div", { class: "buttons" }, submit));
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    run(submit, errors, async () => {
-      const args = { code, location: form.querySelector("#ci-location").value };
-      if (!product) {
-        args.name = form.querySelector("#ci-name").value;
-        args.units_per_pack = parseInt(form.querySelector("#ci-units").value, 10);
-      }
-      await call("check_in", args);
-      toast(`Ingeboekt in ${args.location}`);
-      await showCode(code);
-    });
-  });
-  return form;
+function pluralUnits(count) {
+  return `${count} ${count === 1 ? "stuk" : "stuks"}`;
 }
 
-function packActions(code, line, errors) {
-  const area = el("div");
-  const show = (form) => area.replaceChildren(form);
-  return el("div", {},
-    el("div", { class: "buttons" },
-      el("button", { class: "primary", onclick: () => show(takeForm(code, line, errors)) }, "Stuks eruit"),
-      el("button", { class: "ghost", onclick: () => show(moveForm(code, line, errors)) }, "Verplaatsen"),
-      el("button", { class: "danger", onclick: () => show(checkOutForm(code, line, errors)) }, "Afboeken"),
-    ),
-    area,
-  );
+function unitsLabel(line) {
+  return line.kind === "pack" ? `${line.units}/${line.units_per_pack} in doos` : `${line.units} los`;
 }
 
-function takeForm(code, line, errors) {
-  const submit = el("button", { class: "primary" }, "Eruit halen");
-  const form = el("form", { class: "inline-form" },
-    el("div", {}, el("label", { for: "tk-count" }, `Hoeveel stuks? (nog ${line.units} in de doos)`),
-      el("input", { id: "tk-count", type: "number", min: "1", max: String(line.units), value: "1", inputmode: "numeric" })),
-    el("div", {}, el("label", { for: "tk-location" }, "Waar gaan ze heen?"), locationSelect("tk-location")),
-    el("div", { class: "buttons" }, submit),
-  );
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    run(submit, errors, async () => {
-      const count = parseInt(form.querySelector("#tk-count").value, 10);
-      const location = form.querySelector("#tk-location").value;
-      await call("take", { code, count, location });
-      toast(`${count} stuks naar ${location}`);
-      await showCode(code);
-    });
-  });
-  return form;
-}
-
-function moveForm(code, line, errors) {
-  const submit = el("button", { class: "primary" }, "Verplaatsen");
-  const form = el("form", { class: "inline-form" },
-    el("div", {}, el("label", { for: "mv-location" }, "Naar welke ruimte?"), locationSelect("mv-location", line.location)),
-    el("div", { class: "buttons" }, submit),
-  );
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    run(submit, errors, async () => {
-      const location = form.querySelector("#mv-location").value;
-      await call("move", { code, location });
-      toast(`Verplaatst naar ${location}`);
-      await showCode(code);
-    });
-  });
-  return form;
-}
-
-function reasonField(id) {
-  // The <select> sits inside its <label>, so it is labelled even without an id.
-  return el("label", {}, "Waarom?",
-    el("select", { id, class: "reason" }, el("option", { value: "used" }, "Gebruikt"), el("option", { value: "discarded" }, "Weggegooid (bijvoorbeeld verlopen)")));
-}
-
-function countField(max, value) {
-  return el("label", {}, "Hoeveel stuks?",
-    el("input", { class: "count", type: "number", min: "1", max: String(max), value: String(value), inputmode: "numeric" }));
-}
-
-function checkOutForm(code, line, errors) {
-  const submit = el("button", { class: "danger" }, "Afboeken");
-  const form = el("form", { class: "inline-form" },
-    reasonField("co-reason"),
-    el("p", { class: "muted" }, `De hele doos gaat uit de voorraad (${line.units} stuks).`),
-    el("div", { class: "buttons" }, submit),
-  );
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    run(submit, errors, async () => {
-      await call("check_out", { code, reason: form.querySelector("#co-reason").value });
-      toast("Afgeboekt");
-      await showCode(code);
-    });
-  });
-  return form;
-}
-
-// ---------------------------------------------------------------------------
-// Stock tab
-// ---------------------------------------------------------------------------
-
-async function refreshOverview() {
-  const overview = await call("overview");
-  locations = overview.locations;
-  $("load-sample").hidden = !overview.empty;
-  $("stock").replaceChildren(
-    stockTable({
-      title: "Verloopt binnen 42 dagen",
-      lines: overview.expiring,
-      showLocation: true,
-      warn: true,
-      empty: overview.empty ? "Nog geen voorraad. Scan een doos of laad de voorbeeldvoorraad." : "Niets. Mooi zo.",
-    }),
-    ...overview.by_location.map((group) =>
-      stockTable({ title: group.name, lines: group.lines, showLocation: false, empty: "Leeg." }),
-    ),
-  );
-  return overview;
-}
-
-// Stock table. Structure adapted from the 21st.dev "Inventory Table"
-// (https://21st.dev/@arihantcodes_1f7b8c4d/components/inventory-table):
-// a product cell with an icon tile and a mono sub-line, a fill meter with a
-// number, and a status dot with a label. Colours come from this page.
-
+// expired: past the date. soon: today up to 42 days. fine: later.
+// (On the expiry date itself a medicine may still be used, so day 0 is "soon".)
 function expiryState(days) {
-  if (days <= 0) return "expired";
+  if (days < 0) return "expired";
   return days <= 42 ? "soon" : "fine";
+}
+
+function expiryLabel(days) {
+  if (days < 0) return "verlopen";
+  if (days === 0) return "verloopt vandaag";
+  return `nog ${days} ${days === 1 ? "dag" : "dagen"}`;
 }
 
 function countSummary(lines) {
@@ -487,36 +179,56 @@ function countSummary(lines) {
   return parts.join(" · ");
 }
 
-function stockTable({ title, lines, showLocation, warn = false, empty }) {
-  const head = el("div", { class: "table-head" },
-    el("h2", {}, title),
-    lines.length ? el("span", { class: "count" }, countSummary(lines)) : null,
-  );
-  if (!lines.length) return el("section", { class: `card table-card${warn ? " expiring" : ""}` }, head, el("p", { class: "empty" }, empty));
-  const body = el("tbody");
-  for (const line of lines) body.append(...stockRows(line, showLocation));
-  return el("section", { class: `card table-card${warn ? " expiring" : ""}` },
-    head,
-    el("div", { class: "table-scroll" },
-      el("table", { class: "stock" },
-        el("caption", { class: "visually-hidden" }, `${title}: product, aantal en houdbaarheid`),
-        el("thead", {}, el("tr", {},
-          el("th", { scope: "col" }, "Product"),
-          el("th", { scope: "col", class: "num" }, "Aantal"),
-          el("th", { scope: "col", class: "num" }, "Houdbaar"),
-        )),
-        body,
-      ),
-    ),
-  );
+function locationSelect(id, exclude) {
+  return el("select", { id, class: "input" }, locations.filter((n) => n !== exclude).map((n) => el("option", { value: n }, cap(n))));
 }
 
+// ---------------------------------------------------------------------------
+// Icons: 16px line icons in the style of the design
+// ---------------------------------------------------------------------------
+
 const ICONS = {
-  // a closed box, for a whole pack
-  pack: "M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9",
-  // an ampoule, for loose units
-  loose: "M10 3h4M10.5 3v3.5L8 10v9a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-9l-2.5-3.5V3M8 14h8",
+  pack: "M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5zM3.5 7.5 12 12l8.5-4.5M12 12v9",              // a closed box
+  loose: "M10 3h4M10.5 3v3.5L8 10v9a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-9l-2.5-3.5V3M8 14h8",    // an ampoule
+  expired: "M8 2.5h8l5.5 5.5v8L16 21.5H8L2.5 16V8zM8 12h8",                                  // stop sign
+  soon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",                                  // clock
+  fine: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12l3 3 5-6",                                // check
+  all: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  bag: "M4 8h16v12H4zM9 8V5h6v3M12 11v6M9 14h6",
+  fridge: "M6 3h12v18H6zM6 10h12M9 6v2M9 13v3",
+  cabinet: "M4 4h16v16H4zM12 4v16M10 12h.01M14 12h.01",
+  room: "M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21zM12 7.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
+  plus: "M12 5v14M5 12h14",
 };
+
+function svgIcon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "i");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+function roomIcon(name) {
+  const n = name.toLowerCase();
+  if (n.includes("tas")) return "bag";
+  if (n.includes("koel")) return "fridge";
+  if (n.includes("kast")) return "cabinet";
+  return "room";
+}
+
+function media(kind, state) {
+  return el("span", { class: `media${state ? ` ${state}` : ""}` }, svgIcon(kind));
+}
+
+function expiryBadge(days) {
+  const state = expiryState(days);
+  return el("span", { class: `bdg ${state}` }, svgIcon(state), expiryLabel(days));
+}
 
 // Alerts, after the "Alert" component on 21st.dev (sean0205/alert-1, default solid
 // look): a coloured row with a filled icon in front of one line of text.
@@ -549,112 +261,646 @@ function alertBox(state, text) {
   );
 }
 
-function icon(kind) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", ICONS[kind]);
-  svg.append(path);
-  return el("span", { class: "icon-tile" }, svg);
+// ---------------------------------------------------------------------------
+// Small page helpers
+// ---------------------------------------------------------------------------
+
+// toast("2 stuks naar dokterstas", "Adrenaline 1 mg/ml ampul, batch DEMO1")
+function toast(title, sub = "", bad = false) {
+  const t = $("toast");
+  t.className = `card toast${bad ? " bad" : ""}`;
+  t.replaceChildren(
+    svgIcon(bad ? "expired" : "fine"),
+    el("div", {}, el("div", { class: "toast-title" }, title), sub ? el("div", { class: "toast-sub" }, sub) : null),
+  );
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 3500);
 }
 
-function meter(line) {
-  const capacity = Math.max(1, line.units_per_pack);
-  const percent = Math.min(100, Math.round((line.units / capacity) * 100));
-  const fill = el("span");
-  fill.style.width = `${percent}%`; // CSSOM, so the strict CSP (no inline style attributes) allows it
-  const bar = el("span", { class: "meter", "aria-hidden": "true" }, fill);
-  const text = line.kind === "pack" ? `${line.units}/${line.units_per_pack}` : `${line.units} los`;
-  return el("span", { class: "amount" }, bar, el("span", { class: "tabular" }, text));
+function setLoading(text) {
+  $("loading-text").textContent = text;
 }
 
-function statusCell(line) {
-  const state = expiryState(line.days);
-  // Short labels so the column fits on a phone; the date underneath gives the detail.
-  let label;
-  if (line.days < 0) label = "verlopen";
-  else if (line.days === 0) label = "verloopt vandaag";
-  else label = `nog ${line.days} ${line.days === 1 ? "dag" : "dagen"}`;
-  return [
-    el("span", { class: `status ${state}` }, el("span", { class: "dot", "aria-hidden": "true" }), label),
-    el("span", { class: "sub tabular" }, line.days < 0 ? `sinds ${formatDate(line.expiry)}` : formatDate(line.expiry)),
-  ];
+// Run an action from a button; show errors inside the given container.
+async function run(button, errorBox, work) {
+  button.disabled = true;
+  errorBox.replaceChildren();
+  try {
+    await work();
+  } catch (error) {
+    errorBox.replaceChildren(alertBox("error", error.message));
+  } finally {
+    button.disabled = false;
+  }
 }
 
-function stockRows(line, showLocation) {
+// Rebuild a code from a stock line (packs are recognised by product code + serial).
+function codeFor(line) {
+  const [y, m, d] = line.expiry.split("-");
+  return `(01)${line.gtin}(17)${y.slice(2)}${m}${d}(10)${line.batch || ""}(21)${line.serial}`;
+}
+
+const lineKey = (line) => `${line.kind}:${line.id}`;
+
+// After a change: mark the changed line, redraw the overview, tell the user.
+async function changed(line, title, sub) {
+  if (line) view.recent = lineKey(line);
+  await refreshOverview();
+  toast(title, sub);
+}
+
+// ---------------------------------------------------------------------------
+// Overview: rooms, stat cards, "Aandacht nodig" and the stock table
+// ---------------------------------------------------------------------------
+
+function allLines() {
+  if (!view.overview) return [];
+  return view.overview.by_location
+    .flatMap((group) => group.lines)
+    .sort((a, b) => a.expiry.localeCompare(b.expiry) || a.name.localeCompare(b.name) || (a.kind === b.kind ? 0 : a.kind === "pack" ? -1 : 1));
+}
+
+const inScope = (lines) => (view.location ? lines.filter((line) => line.location === view.location) : lines);
+
+async function refreshOverview() {
+  view.overview = await call("overview");
+  locations = view.overview.locations;
+  if (view.location && !locations.includes(view.location)) view.location = "";
+  $("load-sample").disabled = !view.overview.empty;
+  renderOverview();
+  return view.overview;
+}
+
+function renderOverview() {
+  const lines = allLines();
+  renderLocations(lines);
+  const scoped = inScope(lines);
+  renderStats(scoped);
+  renderAttention(scoped);
+  renderTable(scoped);
+}
+
+function setLocation(name) {
+  view.location = name;
+  $("crumb-location").textContent = name ? cap(name) : "Alles";
+  renderOverview();
+}
+
+function renderLocations(lines) {
+  const count = (name) => (name ? lines.filter((line) => line.location === name).length : lines.length);
+  const entries = [["", "Alles", "all"], ...locations.map((name) => [name, cap(name), roomIcon(name)])];
+
+  // side bar (desktop)
+  const side = entries.map(([name, label, iconName]) =>
+    el("button", { type: "button", class: "nav", "aria-current": String(view.location === name), onclick: () => setLocation(name) },
+      svgIcon(iconName), label, el("span", { class: "n" }, count(name))));
+  const sideAdd = el("button", { type: "button", class: "nav mu", "aria-expanded": "false" }, svgIcon("plus"), "Ruimte toevoegen");
+  const sideForm = addLocationForm("side-add", () => { sideForm.hidden = true; sideAdd.setAttribute("aria-expanded", "false"); });
+  sideForm.hidden = true;
+  sideAdd.addEventListener("click", () => {
+    sideForm.hidden = !sideForm.hidden;
+    sideAdd.setAttribute("aria-expanded", String(!sideForm.hidden));
+    if (!sideForm.hidden) sideForm.querySelector("input").focus();
+  });
+  $("side-locations").replaceChildren(...side, sideAdd, sideForm);
+
+  // chips (phone)
+  const chips = entries.map(([name, label]) =>
+    el("button", { type: "button", class: "btn", "aria-current": String(view.location === name), onclick: () => setLocation(name) },
+      label, el("span", { class: "n" }, count(name))));
+  const chipAdd = el("button", { type: "button", class: "btn square", "aria-label": "Ruimte toevoegen", "aria-expanded": "false" }, svgIcon("plus"));
+  const chipForm = addLocationForm("chip-add", () => { chipForm.hidden = true; chipAdd.setAttribute("aria-expanded", "false"); });
+  chipForm.hidden = true;
+  chipAdd.addEventListener("click", () => {
+    chipForm.hidden = !chipForm.hidden;
+    chipAdd.setAttribute("aria-expanded", String(!chipForm.hidden));
+    if (!chipForm.hidden) chipForm.querySelector("input").focus();
+  });
+  const wrap = $("chip-locations");
+  wrap.replaceChildren(...chips, chipAdd);
+  document.querySelectorAll(".chip-add").forEach((form) => form.remove());
+  wrap.after(chipForm);
+}
+
+function addLocationForm(className, done) {
+  const input = el("input", { class: "input", placeholder: "bijvoorbeeld visitetas 2", autocomplete: "off", "aria-label": "Naam van de ruimte" });
+  const submit = el("button", { class: "btn" }, "Toevoegen");
+  const form = el("form", { class: className }, input, submit);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await call("add_location", { name: input.value });
+      const name = input.value.trim();
+      done();
+      await refreshOverview();
+      toast(`Ruimte ${cap(name)} toegevoegd`);
+    } catch (error) {
+      toast(error.message, "", true);
+    }
+  });
+  return form;
+}
+
+function renderStats(lines) {
+  const expired = lines.filter((line) => line.days < 0);
+  const soon = lines.filter((line) => line.days >= 0 && line.days <= 42);
+  const rooms = new Set(lines.map((line) => line.location)).size;
+
+  const statCard = ({ label, value, mark, foot, filter }) => {
+    const attrs = { type: "button", class: "stat" };
+    if (filter) {
+      attrs["aria-pressed"] = String(view.status === filter);
+      attrs.onclick = () => { view.status = view.status === filter ? "" : filter; renderOverview(); };
+    } else {
+      attrs.onclick = () => { view.status = ""; view.query = ""; $("search").value = ""; renderOverview(); };
+    }
+    return el("button", attrs,
+      el("span", { class: "stat-label" }, label),
+      el("span", { class: "stat-value" }, String(value), mark && value ? el("span", { class: `mark ${mark}` }, svgIcon(mark)) : null),
+      el("span", { class: "stat-foot" }, foot),
+    );
+  };
+
+  $("stats").replaceChildren(
+    statCard({
+      label: "Verlopen", value: expired.length, mark: "expired", filter: "expired",
+      foot: expired.length
+        ? [el("span", { class: "bdg expired" }, svgIcon("expired"), countSummary(expired)), el("span", { class: "mu" }, "nu weggooien")]
+        : el("span", { class: "mu" }, "Niets verlopen"),
+    }),
+    statCard({
+      label: "Verloopt binnen 42 dagen", value: soon.length, mark: "soon", filter: "soon",
+      foot: soon.length
+        ? el("span", { class: "bdg soon" }, svgIcon("soon"), countSummary(soon))
+        : el("span", { class: "mu" }, "Niets binnenkort"),
+    }),
+    statCard({
+      label: "Totaal op voorraad", value: lines.length,
+      foot: lines.length
+        ? [el("span", { class: "strong" }, countSummary(lines)),
+           el("span", { class: "mu" }, view.location ? `in ${view.location}` : `in ${rooms} ${rooms === 1 ? "ruimte" : "ruimtes"}`)]
+        : el("span", { class: "mu" }, "Nog leeg"),
+    }),
+  );
+}
+
+function renderAttention(lines) {
+  const urgent = lines.filter((line) => line.days <= 42);
+  const head = el("div", { class: "section-head" },
+    el("h2", { id: "attention-title" }, "Aandacht nodig"),
+    el("p", { class: "mu sub" }, "Verlopen of verloopt binnen 42 dagen"),
+  );
+  if (!urgent.length) {
+    $("attention").replaceChildren(head, el("p", { class: "att-empty" }, svgIcon("fine"), "Niets dat binnen 42 dagen verloopt."));
+    return;
+  }
+  const rows = urgent.map((line) => {
+    const state = expiryState(line.days);
+    const when = line.days < 0 ? `verlopen sinds ${formatDate(line.expiry)}` : expiryLabel(line.days);
+    const amount = line.kind === "pack" ? `doos ${line.units}/${line.units_per_pack}` : `${line.units} los`;
+    const button = line.days < 0
+      ? el("button", { type: "button", class: "btn dan small-btn" }, "Weggooien")
+      : el("button", { type: "button", class: "btn small-btn" }, "Gebruiken");
+    // Both open the scanner in "Gebruiken" for this box: there the doctor picks the
+    // place, and an expired box only offers "Weggooien".
+    button.addEventListener("click", () => openCode(codeFor(line), "use"));
+    return el("div", { class: "att-row" },
+      media(state === "expired" ? "expired" : "soon", state),
+      el("div", { class: "grow" },
+        el("div", { class: "att-name" }, line.name),
+        el("div", { class: "att-meta" }, `${cap(line.location)} · ${amount} · `, el("span", { class: state }, when)),
+      ),
+      button,
+    );
+  });
+  $("attention").replaceChildren(head, ...rows);
+}
+
+function renderTable(scoped) {
+  const query = view.query.trim().toLowerCase();
+  let lines = scoped;
+  if (view.status === "expired") lines = lines.filter((line) => line.days < 0);
+  if (view.status === "soon") lines = lines.filter((line) => line.days >= 0 && line.days <= 42);
+  if (query) lines = lines.filter((line) => [line.name, line.batch, line.serial].some((v) => (v || "").toLowerCase().includes(query)));
+
+  const where = view.location ? cap(view.location) : "Alle ruimtes";
+  const which = { expired: "alleen verlopen", soon: "alleen wat binnen 42 dagen verloopt" }[view.status];
+  $("stock-sub").textContent = which ? `${where}, ${which}` : `${where}, eerst wat het snelst verloopt`;
+
+  const box = $("stock");
+  if (view.overview.empty) {
+    box.replaceChildren(el("div", { class: "empty" },
+      el("p", {}, "Nog geen voorraad. Scan een doos of laad de voorbeeldvoorraad."),
+      el("button", { type: "button", class: "btn", onclick: loadSample }, "Voorbeeldvoorraad laden")));
+    return;
+  }
+  if (!lines.length) {
+    box.replaceChildren(el("p", { class: "empty" }, query ? "Niets gevonden." : "Niets in deze selectie."));
+    return;
+  }
+  const body = el("tbody");
+  for (const line of lines) body.append(...stockRows(line));
+  box.replaceChildren(el("table", { class: "stock" },
+    el("caption", { class: "visually-hidden" }, "Voorraad: product, locatie, aantal en houdbaarheid"),
+    el("thead", {}, el("tr", {},
+      el("th", { scope: "col" }, "Product"),
+      el("th", { scope: "col", class: "col-location" }, "Locatie"),
+      el("th", { scope: "col", class: "num" }, "Aantal"),
+      el("th", { scope: "col", class: "num" }, "Houdbaar"),
+    )),
+    body,
+  ));
+}
+
+function stockRows(line) {
   const errors = el("div");
   const area = el("div");
-  const actions = el("div", { class: "buttons" });
+  const actions = el("div", { class: "row-actions" });
   if (line.kind === "pack") {
-    actions.append(el("button", { class: "ghost", onclick: () => { setMode("manage"); selectTab("scan"); showCode(codeFor(line)); } }, "Details"));
+    actions.append(
+      el("button", { type: "button", class: "btn small-btn", onclick: () => openCode(codeFor(line), "manage") }, "Openen in scanner"),
+      el("button", { type: "button", class: "btn small-btn", onclick: () => openCode(codeFor(line), "use") }, "Gebruiken"),
+    );
   } else {
     actions.append(
-      el("button", { class: "ghost", onclick: () => area.replaceChildren(looseMoveForm(line, errors)) }, "Verplaatsen"),
-      el("button", { class: "danger", onclick: () => area.replaceChildren(looseCheckOutForm(line, errors)) }, "Afboeken"),
+      el("button", { type: "button", class: "btn small-btn", onclick: () => area.replaceChildren(looseMoveForm(line, errors)) }, "Verplaatsen"),
+      el("button", { type: "button", class: "btn dan small-btn", onclick: () => area.replaceChildren(looseCheckOutForm(line, errors)) }, "Afboeken"),
     );
   }
-  const detail = el("tr", { class: "detail", hidden: true },
-    el("td", { colspan: "3" }, actions, area, errors),
-  );
-  const toggle = el("button", { class: "row-toggle", "aria-expanded": "false" },
-    el("span", { class: "name" }, line.name),
-  );
+  const detail = el("tr", { class: "detail", hidden: true }, el("td", { colspan: "4" }, actions, area, errors));
+  const toggle = el("button", { type: "button", class: "row-toggle", "aria-expanded": "false" }, line.name);
   toggle.addEventListener("click", () => {
     const open = detail.hidden;
     detail.hidden = !open;
     toggle.setAttribute("aria-expanded", String(open));
-    row.classList.toggle("open", open);
   });
-  const meta = [line.batch ? `batch ${line.batch}` : null, showLocation ? line.location : null].filter(Boolean).join(" · ");
-  const row = el("tr", { class: "item" },
+  const recent = view.recent === lineKey(line);
+  const row = el("tr", { class: `item${recent ? " recent" : ""}` },
     el("td", {},
-      el("span", { class: "product" },
-        icon(line.kind),
-        el("span", { class: "product-text" }, toggle, el("span", { class: "sub mono" }, meta || "–")),
+      el("div", { class: "product" },
+        media(line.kind),
+        el("div", {},
+          el("div", {}, toggle, recent ? el("span", { class: "bdg new" }, "zojuist") : null),
+          el("div", { class: "mono" }, line.batch || "–", el("span", { class: "loc-short" }, ` · ${line.location}`)),
+        ),
       ),
     ),
-    el("td", { class: "num" }, meter(line)),
-    el("td", { class: "num" }, statusCell(line)),
+    el("td", { class: "col-location" }, cap(line.location)),
+    el("td", { class: "num" }, line.kind === "pack" ? `${line.units}/${line.units_per_pack}` : `${line.units} los`),
+    el("td", { class: "num" },
+      expiryBadge(line.days),
+      el("div", { class: "mono date" }, line.days < 0 ? `sinds ${formatDate(line.expiry)}` : formatDate(line.expiry)),
+    ),
   );
   return [row, detail];
 }
 
+function countField(max, value) {
+  return el("label", {}, el("span", { class: "field-label" }, "Hoeveel stuks?"),
+    el("input", { class: "input count", type: "number", min: "1", max: String(max), value: String(value), inputmode: "numeric" }));
+}
+
+function reasonField() {
+  return el("label", {}, el("span", { class: "field-label" }, "Waarom?"),
+    el("select", { class: "input reason" },
+      el("option", { value: "used" }, "Gebruikt"),
+      el("option", { value: "discarded" }, "Weggegooid (bijvoorbeeld verlopen)")));
+}
+
 function looseMoveForm(line, errors) {
-  const submit = el("button", { class: "primary" }, "Verplaatsen");
-  const form = el("form", { class: "inline-form" },
+  const submit = el("button", { class: "btn pri" }, "Verplaatsen");
+  const form = el("form", {},
     countField(line.units, line.units),
-    el("label", {}, "Naar welke ruimte?", locationSelect(null, line.location)),
-    el("div", { class: "buttons" }, submit),
+    el("label", {}, el("span", { class: "field-label" }, "Naar welke ruimte?"), locationSelect(null, line.location)),
+    submit,
   );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     run(submit, errors, async () => {
-      await call("move_loose", { id: line.id, count: parseInt(form.querySelector(".count").value, 10), location: form.querySelector("select").value });
-      toast("Verplaatst");
-      await refreshOverview();
+      const count = parseInt(form.querySelector(".count").value, 10);
+      const location = form.querySelector("select").value;
+      const moved = await call("move_loose", { id: line.id, count, location });
+      await changed(moved, `${pluralUnits(count)} naar ${location}`, line.name);
     });
   });
   return form;
 }
 
 function looseCheckOutForm(line, errors) {
-  const submit = el("button", { class: "danger" }, "Afboeken");
-  const form = el("form", { class: "inline-form" },
-    countField(line.units, 1),
-    reasonField(null),
-    el("div", { class: "buttons" }, submit),
+  const submit = el("button", { class: "btn dan" }, "Afboeken");
+  const form = el("form", {}, countField(line.units, 1), reasonField(), submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(submit, errors, async () => {
+      const count = parseInt(form.querySelector(".count").value, 10);
+      await call("check_out_loose", { id: line.id, count, reason: form.querySelector(".reason").value });
+      await changed(null, `${pluralUnits(count)} afgeboekt`, line.name);
+    });
+  });
+  return form;
+}
+
+// ---------------------------------------------------------------------------
+// Scanner: a column on desktop, a sheet from the bottom on a phone
+// ---------------------------------------------------------------------------
+
+const sheetQuery = window.matchMedia("(max-width: 1099px)");
+const isSheet = () => sheetQuery.matches;
+
+function openScanner({ start = false } = {}) {
+  if (isSheet()) {
+    document.body.classList.add("scanner-open");
+    $("scanner-backdrop").hidden = false;
+    const scanner = $("scanner");
+    scanner.setAttribute("role", "dialog");
+    scanner.setAttribute("aria-modal", "true");
+    $("scanner-close").focus();
+  } else {
+    $("scanner").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  if (start && !stream) startCamera();
+}
+
+function closeScanner() {
+  if (!document.body.classList.contains("scanner-open")) return;
+  document.body.classList.remove("scanner-open");
+  $("scanner-backdrop").hidden = true;
+  const scanner = $("scanner");
+  scanner.removeAttribute("role");
+  scanner.removeAttribute("aria-modal");
+  stopCamera();
+  $("fab-scan").focus();
+}
+
+// Open the scanner on a box from the overview.
+async function openCode(code, mode) {
+  if (mode !== scanMode) setMode(mode, { keepResult: true });
+  openScanner();
+  await showCode(code);
+}
+
+let scanMode = readMode();
+
+function readMode() {
+  try {
+    return localStorage.getItem("scan-mode") === "use" ? "use" : "manage";
+  } catch {
+    return "manage"; // storage blocked: start in the normal mode
+  }
+}
+
+function setMode(mode, { keepResult = false } = {}) {
+  scanMode = mode;
+  try { localStorage.setItem("scan-mode", mode); } catch { /* not remembered, that is fine */ }
+  $("mode-manage").setAttribute("aria-pressed", String(mode === "manage"));
+  $("mode-use").setAttribute("aria-pressed", String(mode === "use"));
+  $("mode-hint").textContent = mode === "use"
+    ? "Scan de doos vlak voordat je het middel gebruikt. We controleren de houdbaarheid en boeken het af."
+    : "Scan een doos om hem in te boeken, stuks eruit te halen, te verplaatsen of af te boeken.";
+  if (!keepResult && view.code) showCode(view.code);
+}
+
+async function showCode(code) {
+  code = code.trim();
+  view.code = code;
+  const result = $("result");
+  let info;
+  try {
+    info = await call("lookup", { code });
+  } catch (error) {
+    view.code = "";
+    result.replaceChildren(alertBox("error", error.message));
+    return;
+  }
+  result.replaceChildren(scanMode === "use" ? useCard(code, info) : card(code, info));
+}
+
+// "Inboeken en beheren": the card for one box
+function card(code, info) {
+  const { scan, status, product, line } = info;
+  const errors = el("div");
+  const what = {
+    new: "nog niet ingeboekt",
+    empty: "leeg",
+    used: "afgeboekt als gebruikt",
+    discarded: "afgeboekt als weggegooid",
+  };
+  const where = line ? `${line.location} · ${unitsLabel(line)}` : what[status] || "niet op voorraad";
+  const days = scan.expiry ? (line ? line.days : daysUntil(scan.expiry)) : null;
+  const body = el("div", { class: "box" },
+    el("div", { class: "box-head" },
+      media(line && line.kind === "loose" ? "loose" : "pack"),
+      el("div", { class: "grow" },
+        el("div", { class: "box-name" }, product ? product.name : "Onbekend product"),
+        el("div", { class: "mono" }, `${scan.batch || "–"} · ${where}`),
+      ),
+    ),
+    el("div", { class: "box-line" },
+      scan.expiry
+        ? [el("span", { class: "mu" }, `Houdbaar tot ${formatDate(scan.expiry)}`), expiryBadge(days)]
+        : el("span", { class: "mu" }, "Geen vervaldatum in de code"),
+    ),
+    el("div", { class: "mono" }, `Serienummer ${scan.serial || "–"} · product ${scan.gtin}`),
+  );
+
+  if (status === "new") body.append(checkInForm(code, product, errors));
+  else if (status === "in_stock") body.append(...packActions(code, line, errors));
+  else body.append(alertBox("none", `Deze doos is ${what[status] || "niet meer op voorraad"}.`));
+  body.append(errors);
+  return body;
+}
+
+function checkInForm(code, product, errors) {
+  const sample = sampleInfo.get(code);
+  const form = el("form", {},
+    el("label", {}, el("span", { class: "field-label" }, "In welke ruimte leg je deze doos?"), locationSelect(null)),
+  );
+  let name = null;
+  let units = null;
+  if (!product) {
+    name = el("input", { class: "input", required: true, value: sample?.name, placeholder: "bijvoorbeeld Adrenaline 1 mg/ml" });
+    units = el("input", { class: "input", type: "number", min: "1", required: true, value: sample?.units_per_pack, inputmode: "numeric" });
+    form.append(
+      el("p", { class: "mu small" }, "Dit product kennen we nog niet. Vul het één keer in; daarna onthouden we het."),
+      el("label", {}, el("span", { class: "field-label" }, "Naam"), name),
+      el("label", {}, el("span", { class: "field-label" }, "Stuks per doos"), units),
+    );
+  }
+  const submit = el("button", { class: "btn pri" }, "Inboeken");
+  form.append(submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(submit, errors, async () => {
+      const args = { code, location: form.querySelector("select").value };
+      if (!product) {
+        args.name = name.value;
+        args.units_per_pack = parseInt(units.value, 10);
+      }
+      const line = await call("check_in", args);
+      await changed(line, `Ingeboekt in ${args.location}`, line.name);
+      await showCode(code);
+    });
+  });
+  return form;
+}
+
+function packActions(code, line, errors) {
+  const area = el("div");
+  const show = (form) => area.replaceChildren(form);
+  return [
+    el("div", { class: "row-actions" },
+      el("button", { type: "button", class: "btn pri", onclick: () => show(takeForm(code, line, errors)) }, "Stuks eruit"),
+      el("button", { type: "button", class: "btn", onclick: () => show(moveForm(code, line, errors)) }, "Verplaatsen"),
+      el("button", { type: "button", class: "btn dan", onclick: () => show(checkOutForm(code, line, errors)) }, "Afboeken"),
+    ),
+    area,
+  ];
+}
+
+function takeForm(code, line, errors) {
+  const count = el("input", { class: "input", type: "number", min: "1", max: String(line.units), value: "1", inputmode: "numeric" });
+  const submit = el("button", { class: "btn pri" }, "Eruit halen");
+  const form = el("form", {},
+    el("label", {}, el("span", { class: "field-label" }, `Hoeveel stuks? (nog ${line.units} in de doos)`), count),
+    el("label", {}, el("span", { class: "field-label" }, "Waar gaan ze heen?"), locationSelect(null)),
+    submit,
   );
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     run(submit, errors, async () => {
-      await call("check_out_loose", { id: line.id, count: parseInt(form.querySelector(".count").value, 10), reason: form.querySelector(".reason").value });
-      toast("Afgeboekt");
-      await refreshOverview();
+      const n = parseInt(count.value, 10);
+      const location = form.querySelector("select").value;
+      const loose = await call("take", { code, count: n, location });
+      await changed(loose, `${pluralUnits(n)} naar ${location}`, `${line.name}, batch ${line.batch || "–"}`);
+      await showCode(code);
     });
   });
   return form;
+}
+
+function moveForm(code, line, errors) {
+  const submit = el("button", { class: "btn pri" }, "Verplaatsen");
+  const form = el("form", {},
+    el("label", {}, el("span", { class: "field-label" }, "Naar welke ruimte?"), locationSelect(null, line.location)),
+    submit,
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(submit, errors, async () => {
+      const location = form.querySelector("select").value;
+      const moved = await call("move", { code, location });
+      await changed(moved, `Verplaatst naar ${location}`, line.name);
+      await showCode(code);
+    });
+  });
+  return form;
+}
+
+function checkOutForm(code, line, errors) {
+  const submit = el("button", { class: "btn dan" }, "Afboeken");
+  const form = el("form", {},
+    reasonField(),
+    el("p", { class: "mu small" }, `De hele doos gaat uit de voorraad (${pluralUnits(line.units)}).`),
+    submit,
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(submit, errors, async () => {
+      await call("check_out", { code, reason: form.querySelector(".reason").value });
+      await changed(null, "Doos afgeboekt", line.name);
+      await showCode(code);
+    });
+  });
+  return form;
+}
+
+// "Gebruiken": check a box right before use and book it out
+
+function placeLabel(place) {
+  return place.kind === "pack"
+    ? `In de doos · ${place.location} · ${pluralUnits(place.units)}`
+    : `Los · ${place.location} · ${pluralUnits(place.units)}`;
+}
+
+function useBanner(info) {
+  const { scan, status, places } = info;
+  if (status === "new") return ["none", "Deze doos is nog niet ingeboekt."];
+  if (!places.length) return ["none", "Van deze doos is niets meer op voorraad."];
+  const days = daysUntil(scan.expiry);
+  if (days < 0) return ["expired", `Niet gebruiken: verlopen sinds ${formatDate(scan.expiry)}`];
+  if (days === 0) return ["soon", "Verloopt vandaag: alleen vandaag nog te gebruiken"];
+  if (days <= 42) return ["soon", `Goed te gebruiken · nog ${days} ${days === 1 ? "dag" : "dagen"}`];
+  return ["ok", `Goed te gebruiken · nog ${days} dagen houdbaar`];
+}
+
+function useCard(code, info) {
+  const { scan, status, product, places } = info;
+  const errors = el("div");
+  const [state, text] = useBanner(info);
+  const body = el("div", { class: "box" },
+    alertBox(state, text),
+    el("div", {},
+      el("div", { class: "use-name" }, product ? product.name : "Onbekend product"),
+      el("div", { class: "mono" }, `${scan.batch || "–"} · houdbaar tot ${scan.expiry ? formatDate(scan.expiry) : "onbekend"}`),
+    ),
+  );
+  if (status === "new") {
+    body.append(el("div", { class: "row-actions" },
+      el("button", { type: "button", class: "btn", onclick: () => setMode("manage") }, "Inboeken")));
+  } else if (state === "expired") {
+    body.append(discardList(code, places, product, errors));
+  } else if (places.length) {
+    body.append(useForm(code, places, product, errors));
+  }
+  body.append(errors);
+  return body;
+}
+
+function useForm(code, places, product, errors) {
+  const count = el("input", { id: "use-count", class: "input", type: "number", min: "1", max: String(places[0].units), value: "1", inputmode: "numeric" });
+  const options = places.map((place, index) => {
+    const radio = el("input", { type: "radio", name: "place", value: String(index), checked: index === 0 });
+    radio.addEventListener("change", () => {
+      count.max = String(place.units);
+      if (parseInt(count.value, 10) > place.units) count.value = String(place.units);
+    });
+    return el("label", { class: "option" }, radio, el("span", {}, placeLabel(place)));
+  });
+  const submit = el("button", { class: "btn pri big" }, "Gebruikt");
+  const form = el("form", {},
+    el("fieldset", { class: "places" }, el("legend", {}, "Waar komt het vandaan?"), options),
+    el("div", { class: "inline-row" }, el("label", { for: "use-count", class: "field-label" }, "Hoeveel stuks?"), count),
+    submit,
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const place = places[parseInt(form.querySelector("input[name=place]:checked").value, 10)];
+    const used = parseInt(count.value, 10);
+    run(submit, errors, async () => {
+      await call("use", { code, count: used, loose_id: place.kind === "loose" ? place.id : null });
+      view.recent = place.units > used ? lineKey(place) : "";
+      await changed(null, `${pluralUnits(used)} afgeboekt als gebruikt`, product ? product.name : "");
+      await showCode(code);
+    });
+  });
+  return form;
+}
+
+function discardList(code, places, product, errors) {
+  return el("div", { class: "places" },
+    el("p", { class: "mu small" }, "Gooi deze stuks weg volgens het protocol van de praktijk en boek ze hier af."),
+    places.map((place) => {
+      const button = el("button", { type: "button", class: "btn dan small-btn" }, "Weggooien");
+      button.addEventListener("click", () => run(button, errors, async () => {
+        if (place.kind === "pack") await call("check_out", { code, reason: "discarded" });
+        else await call("check_out_loose", { id: place.id, count: place.units, reason: "discarded" });
+        await changed(null, `${pluralUnits(place.units)} afgeboekt als weggegooid`, product ? product.name : "");
+        await showCode(code);
+      }));
+      return el("div", { class: "discard-row" }, el("span", {}, placeLabel(place)), button);
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -756,7 +1002,7 @@ function showCameraMessage(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Export, import, sample stock
+// Export, import, sample stock (the menu under the practice name)
 // ---------------------------------------------------------------------------
 
 function exportDatabase() {
@@ -766,7 +1012,7 @@ function exportDatabase() {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  toast("Voorraad geëxporteerd");
+  toast("Voorraad geëxporteerd", "Bewaar het bestand op een veilige plek.");
 }
 
 async function importDatabase(file) {
@@ -775,7 +1021,7 @@ async function importDatabase(file) {
   const valid = py.globals.get("is_valid_database")(IMPORT_PATH);
   py.FS.unlink(IMPORT_PATH);
   if (!valid) {
-    toast("Dit bestand is geen voorraadbestand van de scanner.");
+    toast("Dit is geen voorraadbestand", "Kies een bestand dat met Exporteren is gemaakt.", true);
     return;
   }
   if (!confirm("Dit vervangt de huidige voorraad op dit apparaat. Doorgaan?")) return;
@@ -783,6 +1029,8 @@ async function importDatabase(file) {
   py.FS.writeFile(DB_PATH, bytes);
   openApp();
   await saveDatabase();
+  view.recent = "";
+  view.code = "";
   await refreshOverview();
   $("result").replaceChildren();
   toast("Voorraad geïmporteerd");
@@ -791,11 +1039,11 @@ async function importDatabase(file) {
 async function loadSample() {
   try {
     await call("load_sample");
+    view.recent = "";
     await refreshOverview();
-    selectTab("stock");
-    toast("Voorbeeldvoorraad geladen");
+    toast("Voorbeeldvoorraad geladen", "Verzonnen dozen in drie ruimtes.");
   } catch (error) {
-    toast(error.message);
+    toast(error.message, "", true);
   }
 }
 
@@ -803,27 +1051,76 @@ async function showSampleCodes() {
   const samples = await call("sample_codes");
   sampleInfo = new Map(samples.map((s) => [s.code, s]));
   $("sample-codes").replaceChildren(
-    ...samples.map((s) => el("button", { class: "ghost", onclick: () => { $("manual-code").value = s.code; showCode(s.code); } }, s.label)),
+    ...samples.map((s) => el("button", { type: "button", class: "btn", onclick: () => { $("manual-code").value = s.code; showCode(s.code); } }, s.label)),
   );
 }
 
 // ---------------------------------------------------------------------------
-// Tabs and start-up
+// Menu, side bar and start-up
 // ---------------------------------------------------------------------------
 
-function selectTab(name) {
-  for (const tab of ["scan", "stock"]) {
-    $(`tab-${tab}`).setAttribute("aria-selected", String(tab === name));
-    $(`panel-${tab}`).hidden = tab !== name;
-  }
-  if (name === "stock") refreshOverview().catch((error) => toast(error.message));
-  else if (stream === null) {/* camera stays off until asked */}
-  if (name !== "scan") stopCamera();
+function setMenu(open) {
+  $("practice-menu").hidden = !open;
+  $("practice-button").setAttribute("aria-expanded", String(open));
+  if (open) $("practice-menu").querySelector("[role=menuitem]:not(:disabled)")?.focus();
+}
+
+function wireMenu() {
+  const button = $("practice-button");
+  const menu = $("practice-menu");
+  button.addEventListener("click", () => setMenu(menu.hidden));
+  document.addEventListener("click", (event) => {
+    if (!menu.hidden && !menu.contains(event.target) && !button.contains(event.target)) setMenu(false);
+  });
+  menu.addEventListener("keydown", (event) => {
+    const items = [...menu.querySelectorAll("[role=menuitem]:not(:disabled)")];
+    const at = items.indexOf(document.activeElement);
+    if (event.key === "ArrowDown") { event.preventDefault(); items[(at + 1) % items.length]?.focus(); }
+    if (event.key === "ArrowUp") { event.preventDefault(); items[(at - 1 + items.length) % items.length]?.focus(); }
+  });
+  $("export").addEventListener("click", () => { setMenu(false); exportDatabase(); });
+  $("import").addEventListener("click", () => { setMenu(false); $("import-file").click(); });
+  $("load-sample").addEventListener("click", () => { setMenu(false); loadSample(); });
+  $("import-file").addEventListener("change", (event) => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (file) importDatabase(file).catch((error) => toast(error.message, "", true));
+  });
+}
+
+function wireLayout() {
+  $("toggle-sidebar").addEventListener("click", () => {
+    const collapsed = document.body.classList.toggle("side-collapsed");
+    $("toggle-sidebar").setAttribute("aria-expanded", String(!collapsed));
+  });
+  $("side-search").addEventListener("click", () => $("search").focus());
+  $("side-scan").addEventListener("click", () => openScanner({ start: true }));
+  $("fab-scan").addEventListener("click", () => openScanner({ start: true }));
+  $("scanner-close").addEventListener("click", closeScanner);
+  $("scanner-backdrop").addEventListener("click", closeScanner);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!$("practice-menu").hidden) { setMenu(false); $("practice-button").focus(); }
+    else closeScanner();
+  });
+  // Going from phone to desktop width: the sheet becomes a column again.
+  sheetQuery.addEventListener("change", (event) => {
+    if (!event.matches && document.body.classList.contains("scanner-open")) {
+      document.body.classList.remove("scanner-open");
+      $("scanner-backdrop").hidden = true;
+      $("scanner").removeAttribute("role");
+      $("scanner").removeAttribute("aria-modal");
+    }
+  });
+  $("search").addEventListener("input", (event) => {
+    view.query = event.target.value;
+    if (view.overview) renderTable(inScope(allLines()));
+  });
 }
 
 async function main() {
-  $("tab-scan").addEventListener("click", () => selectTab("scan"));
-  $("tab-stock").addEventListener("click", () => selectTab("stock"));
+  wireMenu();
+  wireLayout();
   $("camera-start").addEventListener("click", startCamera);
   $("camera-stop").addEventListener("click", stopCamera);
   $("mode-manage").addEventListener("click", () => setMode("manage"));
@@ -834,25 +1131,6 @@ async function main() {
     const code = $("manual-code").value;
     if (code.trim()) showCode(code);
   });
-  $("add-location").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const input = $("location-name");
-    try {
-      await call("add_location", { name: input.value });
-      toast(`Ruimte ${input.value.trim()} toegevoegd`);
-      input.value = "";
-      await refreshOverview();
-    } catch (error) {
-      toast(error.message);
-    }
-  });
-  $("export").addEventListener("click", exportDatabase);
-  $("import-file").addEventListener("change", (event) => {
-    const file = event.target.files[0];
-    event.target.value = "";
-    if (file) importDatabase(file).catch((error) => toast(error.message));
-  });
-  $("load-sample").addEventListener("click", loadSample);
 
   try {
     setLoading("Python wordt geladen…");
@@ -860,12 +1138,12 @@ async function main() {
     await refreshOverview();
     await showSampleCodes();
     $("loading").hidden = true;
-    selectTab("scan");
+    $("dashboard").hidden = false;
   } catch (error) {
     console.error(error);
     $("loading").replaceChildren(
       alertBox("error", "De scanner kon niet starten. Controleer je internetverbinding en herlaad de pagina."),
-      el("p", { class: "muted" }, String(error.message || error)),
+      el("p", { class: "mu small" }, String(error.message || error)),
     );
   }
 }
