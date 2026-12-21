@@ -31,7 +31,7 @@ Dit project wordt stap voor stap gebouwd.
 ```python
 from med_expiry_guard import parse
 
-result = parse("]d2010950600013435917271231" "10ABC123\x1d21XYZ987")
+result = parse("]d2010950600013435217271231" "10ABC123\x1d21XYZ987")
 result.gtin                # '09506000134352'
 result.expiry              # datetime.date(2027, 12, 31)
 result.batch               # 'ABC123'
