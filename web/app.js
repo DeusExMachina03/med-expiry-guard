@@ -170,15 +170,6 @@ function expiryLabel(days) {
   return `nog ${days} ${days === 1 ? "dag" : "dagen"}`;
 }
 
-function countSummary(lines) {
-  const packs = lines.filter((line) => line.kind === "pack").length;
-  const loose = lines.filter((line) => line.kind === "loose").reduce((sum, line) => sum + line.units, 0);
-  const parts = [];
-  if (packs) parts.push(`${packs} ${packs === 1 ? "doos" : "dozen"}`);
-  if (loose) parts.push(`${loose} los`);
-  return parts.join(" · ");
-}
-
 function locationSelect(id, exclude) {
   return el("select", { id, class: "input" }, locations.filter((n) => n !== exclude).map((n) => el("option", { value: n }, cap(n))));
 }
@@ -403,11 +394,10 @@ function addLocationForm(className, done) {
 }
 
 function renderStats(lines) {
-  const expired = lines.filter((line) => line.days < 0);
-  const soon = lines.filter((line) => line.days >= 0 && line.days <= 42);
-  const rooms = new Set(lines.map((line) => line.location)).size;
+  const expired = lines.filter((line) => line.days < 0).length;
+  const soon = lines.filter((line) => line.days >= 0 && line.days <= 42).length;
 
-  const statCard = ({ label, value, mark, foot, filter }) => {
+  const statCard = ({ label, value, mark, filter }) => {
     const attrs = { type: "button", class: "stat" };
     if (filter) {
       attrs["aria-pressed"] = String(view.status === filter);
@@ -418,30 +408,13 @@ function renderStats(lines) {
     return el("button", attrs,
       el("span", { class: "stat-label" }, label),
       el("span", { class: "stat-value" }, String(value), mark && value ? el("span", { class: `mark ${mark}` }, svgIcon(mark)) : null),
-      el("span", { class: "stat-foot" }, foot),
     );
   };
 
   $("stats").replaceChildren(
-    statCard({
-      label: "Verlopen", value: expired.length, mark: "expired", filter: "expired",
-      foot: expired.length
-        ? [el("span", { class: "bdg expired" }, svgIcon("expired"), countSummary(expired)), el("span", { class: "mu" }, "nu weggooien")]
-        : el("span", { class: "mu" }, "Niets verlopen"),
-    }),
-    statCard({
-      label: "Verloopt binnen 42 dagen", value: soon.length, mark: "soon", filter: "soon",
-      foot: soon.length
-        ? el("span", { class: "bdg soon" }, svgIcon("soon"), countSummary(soon))
-        : el("span", { class: "mu" }, "Niets binnenkort"),
-    }),
-    statCard({
-      label: "Totaal op voorraad", value: lines.length,
-      foot: lines.length
-        ? [el("span", { class: "strong" }, countSummary(lines)),
-           el("span", { class: "mu" }, view.location ? `in ${view.location}` : `in ${rooms} ${rooms === 1 ? "ruimte" : "ruimtes"}`)]
-        : el("span", { class: "mu" }, "Nog leeg"),
-    }),
+    statCard({ label: "Verlopen", value: expired, mark: "expired", filter: "expired" }),
+    statCard({ label: "Verloopt binnen 42 dagen", value: soon, mark: "soon", filter: "soon" }),
+    statCard({ label: "Totaal op voorraad", value: lines.length }),
   );
 }
 
@@ -483,10 +456,6 @@ function renderTable(scoped) {
   if (view.status === "expired") lines = lines.filter((line) => line.days < 0);
   if (view.status === "soon") lines = lines.filter((line) => line.days >= 0 && line.days <= 42);
   if (query) lines = lines.filter((line) => [line.name, line.batch, line.serial].some((v) => (v || "").toLowerCase().includes(query)));
-
-  const where = view.location ? cap(view.location) : "Alle ruimtes";
-  const which = { expired: "alleen verlopen", soon: "alleen wat binnen 42 dagen verloopt" }[view.status];
-  $("stock-sub").textContent = which ? `${where}, ${which}` : `${where}, eerst wat het snelst verloopt`;
 
   const box = $("stock");
   if (view.overview.empty) {
